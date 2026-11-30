@@ -1,0 +1,12 @@
+{
+    "ritchiepc":  {
+                      "det_weights":  "D:\\光学表面瑕疵检测_runs\\yolo11m_defect_v31_tile\\weights\\best.pt",
+                      "python":  "D:\\福特科结题\\AOI\\.venv\\Scripts\\python.exe",
+                      "dataset_v3":  "D:\\光学表面瑕疵检测数据集_v3",
+                      "ok_pool_source":  "D:\\光学表面瑕疵检测数据集_ok",
+                      "work":  "D:\\foctek_aoi_work",
+                      "stage2_weights":  "D:\\foctek_aoi_work\\stage2_review_20261103\\weights\\best.pt",
+                      "holdout_929":  "D:\\foctek_aoi_work\\eval_929_v2_reviewed"
+                  },
+    "note":  "9.29 holdout must never be used for training or threshold tuning."
+}

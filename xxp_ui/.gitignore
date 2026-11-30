@@ -1,0 +1,9 @@
+.venv_sil/
+__pycache__/
+*.pyc
+sil_data/
+*.log
+.pytest_cache/
+*.engine
+deploy/weights/*.pt
+deploy/weights/*.engine

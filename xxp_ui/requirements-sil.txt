@@ -1,0 +1,19 @@
+# 隔离环境依赖（实验室 SIL）。用项目内 .venv_sil，不影响系统 Python / 其它课题。
+PyQt5>=5.15
+pymysql>=1.1
+PyYAML>=6.0
+numpy>=1.23
+opencv-python-headless>=4.8
+Pillow>=10.0
+matplotlib>=3.7
+pandas>=2.0
+scipy>=1.10
+openpyxl>=3.1
+pytest>=7.0
+# sympy 已从 Panel.py 移除无用依赖；若你改回旧 Panel 再自行安装
+
+
+# 完整 YOLO 算法迭代时再装（体积大，可选）:
+# torch
+# ultralytics
+# sahi

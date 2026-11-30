@@ -1,0 +1,26 @@
+# 仅容器化 MySQL —— PyQt GUI 留在宿主机，避免 Windows GUI/GPU 进容器的痛苦。
+# 端口 3307：不占用本机其它项目的 3306。
+services:
+  xxp-mysql:
+    image: mysql:8.0
+    container_name: xxp_sil_mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: root_sil
+      MYSQL_DATABASE: xxp
+      MYSQL_USER: xxp
+      MYSQL_PASSWORD: xxp_sil
+    ports:
+      - "3307:3306"
+    volumes:
+      - xxp_sil_mysql_data:/var/lib/mysql
+      - ./configs/schema_sil.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci"]
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uxxp", "-pxxp_sil"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  xxp_sil_mysql_data:

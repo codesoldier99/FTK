@@ -1,0 +1,21 @@
+{
+    "recommended":  {
+                        "cx":  1024.0,
+                        "cy":  1024.0,
+                        "r":  1024.0,
+                        "rule":  "box_center_inside_circle",
+                        "note":  "Image center + GT_max_r+5px. Inference post-process only. Does NOT train on 9.29."
+                    },
+    "hough_median_reference":  {
+                                   "cx":  1033.2000732421875,
+                                   "cy":  1023.6000366210938,
+                                   "r":  984.3400268554688
+                               },
+    "image_size":  [
+                       2048,
+                       2048
+                   ],
+    "note":  "Inference post-process only. Do NOT train on 9.29 holdout. Safe radius recommended.",
+    "weights_reference_on_RitchiePC":  "D:\\光学表面瑕疵检测_runs\\yolo11m_defect_v31_tile\\weights\\best.pt",
+    "holdout_on_RitchiePC":  "D:\\foctek_aoi_work\\eval_929_v2_reviewed"
+}

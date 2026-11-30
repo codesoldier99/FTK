@@ -1,0 +1,23 @@
+﻿mode: sil
+algo: aoi_v31
+fail_closed: true
+paths:
+  offline_image_root: D:\福特科结题\ZDevelop_Confocal\xxp_ui\sil_data\demo_batches\batch_921_20260921
+  result_root: D:\福特科结题\ZDevelop_Confocal\xxp_ui\sil_data\results
+model:
+  key: v31_tile
+  path: D:\光学表面瑕疵检测_runs\yolo11m_defect_v31_tile\weights\best.pt
+  conf: 0.25
+  imgsz: 1024
+stage2:
+  weights: D:\foctek_aoi_work\stage2_review_20261103\weights\best.pt
+  thr: 0.8
+  auto_ng: 0.95
+  review_lo: 0.7
+database:
+  backend: auto
+  host: 127.0.0.1
+  port: 3307
+  user: xxp
+  password: xxp_sil
+  database: xxp

@@ -1,0 +1,19 @@
+# 工厂机参考配置（main.py 默认不读此文件；仅作部署文档）
+mode: factory
+algo: yolo
+fail_closed: true
+
+paths:
+  result_root: E:/ftkpic/results
+  offline_image_root: E:/ftkpic/snakescan
+
+model:
+  key: new
+  path: D:/zycgit/ZDevelop_Confocal/xxp_ui/deploy/weights/best.engine
+
+database:
+  host: localhost
+  port: 3306
+  user: root
+  password: "123456"
+  database: xxp

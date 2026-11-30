@@ -1,0 +1,24 @@
+﻿生成启动时间为 2024/7/24 20:23:44。
+     1>项目“C:\Users\10236\Desktop\研究札记\AG_Module\AG_Module\AG_Module.vcxproj”在节点 2 上(Rebuild 个目标)。
+     1>ClCompile:
+         E:\VS2013\VC\bin\CL.exe /c /I"E:\代码\ConfocalScan-dev\ConfocalScan-dev\02_src\DMDConfocal\WLPDmdTest\#ExLib\opencv\Lib\Win32\Release" /I"E:\代码\ConfocalScan-dev\ConfocalScan-dev\02_src\DMDConfocal\DMDConfocal\#ExLib\vtk\Lib\Win32\Debug" /Zi /nologo /W3 /WX- /sdl /O2 /Oi /Oy- /GL /D WIN32 /D NDEBUG /D _WINDOWS /D _USRDLL /D AG_MODULE_EXPORTS /D _WINDLL /D _UNICODE /D UNICODE /Gm- /EHsc /MD /GS /Gy /fp:precise /Zc:wchar_t /Zc:forScope /Yc"stdafx.h" /Fp"Release\AG_Module.pch" /Fo"Release\\" /Fd"Release\vc120.pdb" /Gd /TP /analyze- /errorReport:prompt stdafx.cpp
+         stdafx.cpp
+         E:\VS2013\VC\bin\CL.exe /c /I"E:\代码\ConfocalScan-dev\ConfocalScan-dev\02_src\DMDConfocal\WLPDmdTest\#ExLib\opencv\Lib\Win32\Release" /I"E:\代码\ConfocalScan-dev\ConfocalScan-dev\02_src\DMDConfocal\DMDConfocal\#ExLib\vtk\Lib\Win32\Debug" /Zi /nologo /W3 /WX- /sdl /O2 /Oi /Oy- /GL /D WIN32 /D NDEBUG /D _WINDOWS /D _USRDLL /D AG_MODULE_EXPORTS /D _WINDLL /D _UNICODE /D UNICODE /Gm- /EHsc /MD /GS /Gy /fp:precise /Zc:wchar_t /Zc:forScope /Yu"stdafx.h" /Fp"Release\AG_Module.pch" /Fo"Release\\" /Fd"Release\vc120.pdb" /Gd /TP /analyze- /errorReport:prompt AG_Module.cpp
+         AG_Module.cpp
+     1>c:\users\10236\desktop\研究札记\ag_module\ag_module\opencv2/core/mat.hpp(1965): warning C4819: 该文件包含不能在当前代码页(936)中表示的字符。请将该文件保存为 Unicode 格式以防止数据丢失
+     1>c:\users\10236\desktop\研究札记\ag_module\ag_module\opencv2/core/persistence.hpp : warning C4819: 该文件包含不能在当前代码页(936)中表示的字符。请将该文件保存为 Unicode 格式以防止数据丢失
+     1>c:\users\10236\desktop\研究札记\ag_module\ag_module\opencv2/core/utility.hpp : warning C4819: 该文件包含不能在当前代码页(936)中表示的字符。请将该文件保存为 Unicode 格式以防止数据丢失
+     1>AG_Module.cpp(32): warning C4244: “初始化”: 从“float”转换到“const int”，可能丢失数据
+     1>AG_Module.cpp(33): warning C4244: “初始化”: 从“float”转换到“const int”，可能丢失数据
+         E:\VS2013\VC\bin\CL.exe /c /I"E:\代码\ConfocalScan-dev\ConfocalScan-dev\02_src\DMDConfocal\WLPDmdTest\#ExLib\opencv\Lib\Win32\Release" /I"E:\代码\ConfocalScan-dev\ConfocalScan-dev\02_src\DMDConfocal\DMDConfocal\#ExLib\vtk\Lib\Win32\Debug" /Zi /nologo /W3 /WX- /sdl /O2 /Oi /Oy- /GL /D WIN32 /D NDEBUG /D _WINDOWS /D _USRDLL /D AG_MODULE_EXPORTS /D _WINDLL /D _UNICODE /D UNICODE /Gm- /EHsc /MD /GS /Gy /fp:precise /Zc:wchar_t /Zc:forScope /Fo"Release\\" /Fd"Release\vc120.pdb" /Gd /TP /analyze- /errorReport:prompt dllmain.cpp
+         dllmain.cpp
+       Link:
+         E:\VS2013\VC\bin\link.exe /ERRORREPORT:PROMPT /OUT:"C:\Users\10236\Desktop\研究札记\AG_Module\Release\AG_Module.dll" /INCREMENTAL:NO /NOLOGO opencv_core310.lib opencv_calib3d310.lib opencv_features2d310.lib opencv_xfeatures2d310.lib opencv_imgproc310.lib kernel32.lib user32.lib gdi32.lib winspool.lib comdlg32.lib advapi32.lib shell32.lib ole32.lib oleaut32.lib uuid.lib odbc32.lib odbccp32.lib /DEF:"Source.def" /MANIFEST /MANIFESTUAC:"level='asInvoker' uiAccess='false'" /manifest:embed /DEBUG /PDB:"C:\Users\10236\Desktop\研究札记\AG_Module\Release\AG_Module.pdb" /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF /LTCG /TLBID:1 /DYNAMICBASE /NXCOMPAT /IMPLIB:"C:\Users\10236\Desktop\研究札记\AG_Module\Release\AG_Module.lib" /MACHINE:X64 /SAFESEH /DLL Release\AG_Module.obj
+         Release\dllmain.obj
+         Release\stdafx.obj
+     1>Release\AG_Module.obj : fatal error LNK1112: 模块计算机类型“X86”与目标计算机类型“x64”冲突
+     1>已完成生成项目“C:\Users\10236\Desktop\研究札记\AG_Module\AG_Module\AG_Module.vcxproj”(Rebuild 个目标)的操作 - 失败。
+
+生成失败。
+
+已用时间 00:00:00.98

@@ -1,0 +1,10 @@
+/xxp_ui/window/autofocus_dp/best_model.pth
+/xxp_ui/bestxinxinxin.pth
+/xxp_ui/deploy/weights/best_lff.pth
+xxp_ui/.venv_sil/
+xxp_ui/sil_data/
+xxp_ui/**/__pycache__/
+*.pyc
+*.log
+.idea/
+.pytest_cache/
