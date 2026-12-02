@@ -1326,6 +1326,29 @@ class ImageProcessor:
         print(f"[XXP_STAGE2] {len(detection_data)}->{len(norm)} boxes in {time.perf_counter()-t0:.3f}s thr={self._aoi_s2_thr}")
         return norm
 
+    def _scratch_ridge_filter_detection_data(self, frame, detection_data):
+        """Drop scratch boxes whose in-box bright-ridge score < thr (see aoi_defect_v31/scratch_ridge_filter.py)."""
+        if not detection_data:
+            return detection_data
+        try:
+            import sys
+            from pathlib import Path
+            repo = Path(__file__).resolve().parents[1]
+            if str(repo) not in sys.path:
+                sys.path.insert(0, str(repo))
+            from aoi_defect_v31.scratch_ridge_filter import filter_detections, to_gray, DEFAULT_THR
+            thr = float(os.environ.get("XXP_SCRATCH_RIDGE_THR", DEFAULT_THR))
+            t0 = time.perf_counter()
+            keep, dropped = filter_detections(to_gray(frame), detection_data, thr=thr)
+            print(f"[XXP_SCRATCH_RIDGE] {len(detection_data)}->{len(keep)} boxes "
+                  f"(dropped scratch scores: {[round(s, 1) for _, s in dropped]}) in {time.perf_counter()-t0:.3f}s thr={thr}")
+            return keep
+        except Exception as e:
+            print(f"[XXP_SCRATCH_RIDGE] failed, keep all boxes: {e}")
+            if os.environ.get("XXP_FAIL_CLOSED", "0") == "1":
+                raise
+            return detection_data
+
     def process_image_with_sahi(
         self,
         frame,
@@ -1415,6 +1438,11 @@ class ImageProcessor:
                 if os.environ.get("XXP_STAGE2", "0").strip() in ("1", "true", "True", "yes", "on"):
                     with StepTimer("stage2复判过滤", step_timings):
                         detection_data = self._stage2_filter_detection_data(rgb_frame, detection_data)
+                # Optional scratch ridge check BEFORE check_defect_in_region (flagged; default off).
+                # 在原始 frame（非弱划痕增强图）上校验划痕框内是否有线状结构，丢弃空框/淡纹/点串误报。
+                if os.environ.get("XXP_SCRATCH_RIDGE", "0").strip() in ("1", "true", "True", "yes", "on"):
+                    with StepTimer("划痕线状响应校验", step_timings):
+                        detection_data = self._scratch_ridge_filter_detection_data(frame, detection_data)
                 cnt = 0
                 defect_details = []
                 all_defects_for_check = []
