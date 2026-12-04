@@ -250,6 +250,13 @@ class MyWindow(QMainWindow):
         except Exception:
             pass
 
+        # OK 片复核（顶栏「OK片复核」→ 预筛 + 人工逐框标注），失败不影响检测主流程
+        try:
+            from .ok_review_page import install_ok_review
+            install_ok_review(self)
+        except Exception as e:
+            print(f"[UI] install_ok_review failed: {e}")
+
         self.ui.show()
         # 无边框窗：用 availableGeometry 强制铺满（可用 XXP_UI_MAXIMIZE=0 关闭）
         try:

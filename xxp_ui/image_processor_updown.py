@@ -1735,8 +1735,28 @@ class ImageProcessor:
                     log_ts(f"[检测流程] 瑕疵检测完成，检测到 {defect_count} 个瑕疵")
 
                     with StepTimer("检测结果图保存与缺陷上报整理", surface_timings):
+                        # 外圆拟合失败：无法分区、无法按规则判定 → 该面按 NG（fail-closed）。
+                        # 旧行为是跳过规则判定、默认 OK；设 XXP_CIRCLE_FAIL_NG=0 可恢复旧行为。
+                        circle_fail_ng = (
+                            used_circle_info is None
+                            and os.environ.get("XXP_CIRCLE_FAIL_NG", "1").strip() not in ("0", "false", "False", "no", "off")
+                        )
+                        if circle_fail_ng and result_img is not None:
+                            cv2.putText(result_img, "CIRCLE FIT FAILED -> NG", (30, 60), cv2.FONT_HERSHEY_SIMPLEX,
+                                        1.6, (0, 0, 0), 8, cv2.LINE_AA)
+                            cv2.putText(result_img, "CIRCLE FIT FAILED -> NG", (30, 60), cv2.FONT_HERSHEY_SIMPLEX,
+                                        1.6, (0, 0, 255), 3, cv2.LINE_AA)
                         if result_img is not None:
                             cv2.imwrite(current_result_pic_path, result_img)
+                        if circle_fail_ng:
+                            log_ts("[检测流程] 外圆拟合失败，无法按分区规则判定 → 该面判 NG")
+                            res = 0
+                            defections.append({
+                                'defection_type': 'circle_fit_failed',
+                                'defection_pos': (0, 0),
+                                'defection_size': 0,
+                                'reason': '外圆拟合失败，按 NG 处理'
+                            })
                         has_unqualified = any(
                             (not d.get('is_qualified', True)) and (not d.get('is_ignored', False))
                             for d in defect_details
