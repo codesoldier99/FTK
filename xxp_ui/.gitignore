@@ -7,3 +7,4 @@ sil_data/
 *.engine
 deploy/weights/*.pt
 deploy/weights/*.engine
+.venv_twin/

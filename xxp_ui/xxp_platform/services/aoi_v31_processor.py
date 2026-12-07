@@ -57,6 +57,10 @@ class AoiV31Processor:
         self._stop = False
         self.pipeline = None
         self.model_loaded = False
+        self._loaded_key = None
+        self._load_lock = threading.Lock()
+        self._loading = threading.Event()
+        self._loading.set()          # 启动时就在加载：检测线程先等加载结束，不直接判 model_missing
         result_root = Path(os.environ.get("XXP_RESULT_ROOT", "sil_data/results"))
         self.result_dir = result_root / datetime.now().strftime("%Y%m%d_%H%M%S") / "检测结果"
         self.result_dir.mkdir(parents=True, exist_ok=True)
@@ -65,14 +69,37 @@ class AoiV31Processor:
         threading.Thread(target=self._load_pipeline, daemon=True, name="aoi-v31-load").start()
         print("[AoiV31Processor] starting (tile 1024/0.2 + ROI + stage2 + dual-thr)")
 
+    @staticmethod
+    def _weights_key():
+        return tuple(os.environ.get(k, "") for k in ("AOI_DET_WEIGHTS", "AOI_S2_WEIGHTS", "AOI_DET_CONF", "AOI_S2_THR"))
+
     def _load_pipeline(self) -> bool:
-        self.model_loaded = False
-        self.pipeline = None
+        """加载/重载模型。
+
+        每次「开始检测」UI 都会发 reload_model。旧实现先把 pipeline 置空再加载，
+        加载期间到达的前几张图被 fail-closed 判成 model_missing（NG）。
+        现在：权重/阈值没变就不重载；需要重载时先建新 pipeline，成功后再原子替换；
+        加载期间检测线程等待加载结束。
+        """
+        key = self._weights_key()
+        with self._load_lock:
+            if self.model_loaded and self.pipeline is not None and key == self._loaded_key:
+                self._loading.clear()
+                return True
+            self._loading.set()
+            try:
+                return self._load_pipeline_locked(key)
+            finally:
+                self._loading.clear()
+
+    def _load_pipeline_locked(self, key) -> bool:
         try:
             from aoi_defect_v31.infer_pipeline import AoiV31Pipeline
 
-            self.pipeline = AoiV31Pipeline()
+            new_pipeline = AoiV31Pipeline()
+            self.pipeline = new_pipeline
             self.model_loaded = True
+            self._loaded_key = key
             print(
                 f"[AoiV31Processor] loaded OK det={self.pipeline.det_w} "
                 f"s2={self.pipeline.s2_w} det_conf={self.pipeline.det_conf} "
@@ -80,6 +107,10 @@ class AoiV31Processor:
             )
             return True
         except Exception as e:
+            # 新权重加载失败：fail-closed，不悄悄沿用旧模型
+            self.model_loaded = False
+            self.pipeline = None
+            self._loaded_key = None
             print(f"[AoiV31Processor] load failed: {e}")
             import traceback
 
@@ -137,6 +168,10 @@ class AoiV31Processor:
         if vis.ndim == 2:
             vis = cv2.cvtColor(vis, cv2.COLOR_GRAY2BGR)
         defections: List[Dict[str, Any]] = []
+        if (not self.model_loaded or self.pipeline is None) and self._loading.is_set():
+            t_wait = time.perf_counter()
+            while self._loading.is_set() and time.perf_counter() - t_wait < _fenv("XXP_MODEL_LOAD_WAIT_S", 300):
+                time.sleep(0.2)
         if not self.model_loaded or self.pipeline is None:
             if os.environ.get("XXP_FAIL_CLOSED", "1") == "1":
                 defections.append(

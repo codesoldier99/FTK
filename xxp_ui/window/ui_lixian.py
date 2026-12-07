@@ -1066,6 +1066,12 @@ class MyWindow(QMainWindow):
                     f'检测中...({done_n}/{total})  当前孔位 {pos}'
                 )
 
+            if msg.get('type') == 'camera_quality':
+                # 相机质量预警 / 整盘汇总（image_processor_updown._camera_qc_*）
+                try:
+                    notification_manager.set_sticky(str(msg.get('data', '')))
+                except Exception as e:
+                    print(f"[UI] camera_quality: {e}")
             if msg.get('type') == 'info':
                 if msg.get('data') == 'finish':
                     end_time = time.time()

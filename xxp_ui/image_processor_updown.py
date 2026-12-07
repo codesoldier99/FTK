@@ -31,6 +31,8 @@ else:
     sys.path.append(r"d:\zycgit\ZDevelop_Confocal\xxp_ui\Algorithm\Regis_Fusion")
 from Algorithm.Regis_Fusion.Regis_Fusion_lixian import fusion_with_known_matrices
 from Algorithm.Regis_Fusion.homography_loader import load_homography_matrices
+from Algorithm.Regis_Fusion import Regis_Fusion_lixian as _RF
+from Algorithm import camera_quality as _CQ
 
 # ===========================
 # 新增：性能分析工具（来自第一个文件）
@@ -1040,6 +1042,40 @@ def calculate_contrast_metrics(original_img, defect_position, original_gray_cach
 # ===========================
 # 分区域瑕疵合格性检查（不变）
 # ===========================
+# ===========================
+# 临界缺陷判别（重复性修正，2026-12-05）
+# ===========================
+# 同一片多轮扫描，OK/NG 翻转主要来自「贴着阈值」的框：置信度刚过 0.25、尺寸刚过阈值。
+# 这类框成像稍有变化（平移 5 px 就有 ~6% 的面翻转）就会出现/消失或跨过阈值。
+# 一面上所有超标框都属临界时，该面仍判 NG，但标记 review_needed，建议分到人工复检通道，
+# 不要直接当作确定的 NG/OK。XXP_REVIEW_BORDERLINE=0 关闭。
+_BORDER_SIZE_UM = {
+    ("chipping", "D"): 100.0, ("splash", "A"): 10.0, ("splash", "B"): 50.0, ("splash", "C"): 200.0,
+    ("scratch", "A"): 300.0, ("scratch", "B"): 40.0, ("scratch", "C"): 40.0,
+}
+
+
+def is_borderline_defect(defect):
+    """defect: process_image_with_sahi 输出的 defect_details 项。"""
+    reason = str(defect.get("reason", ""))
+    if "数量" in reason or "总长度" in reason:
+        return False          # 计数/累计类判定不按单框临界处理
+    conf_m = float(os.environ.get("XXP_REVIEW_CONF", "0.35"))
+    size_m = float(os.environ.get("XXP_REVIEW_SIZE_MARGIN", "0.15"))
+    if float(defect.get("confidence", 1.0)) < conf_m:
+        return True
+    bb = defect.get("bbox") or {}
+    t_um = _BORDER_SIZE_UM.get((defect.get("category"), defect.get("region")))
+    if t_um is None:
+        return False
+    w, h = float(bb.get("width", 0)), float(bb.get("height", 0))
+    if defect.get("category") == "scratch" and defect.get("region") == "A" and "宽" in reason:
+        size_px, t_um = min(w, h), 10.0
+    else:
+        size_px = max(w, h)
+    return size_px * 1.375 < t_um * (1.0 + size_m)
+
+
 def check_defect_in_region(defect_type, defect_size, defect_info, all_defects, region_ratio, radius):
     width, height = defect_size
     pixel_factor = 5.5 / 4
@@ -1151,6 +1187,32 @@ def check_defect_in_region(defect_type, defect_size, defect_info, all_defects, r
 # ===========================
 # ImageProcessor 主类（完全不变）
 # ===========================
+class _SerialWorker:
+    """单线程任务队列（接口同 ThreadPoolExecutor.submit），在解释器 shutdown 后仍可提交。"""
+
+    def __init__(self, name):
+        import queue as _q
+        from concurrent.futures import Future
+        self._Future = Future
+        self._q = _q.Queue()
+        threading.Thread(target=self._run, name=name, daemon=True).start()
+
+    def submit(self, fn, *a, **k):
+        fut = self._Future()
+        self._q.put((fut, fn, a, k))
+        return fut
+
+    def _run(self):
+        while True:
+            fut, fn, a, k = self._q.get()
+            if not fut.set_running_or_notify_cancel():
+                continue
+            try:
+                fut.set_result(fn(*a, **k))
+            except BaseException as e:
+                fut.set_exception(e)
+
+
 class ImageProcessor:
     def __init__(self, debug_image_queue, image_debug_queue, ui_image_queue, image_ui_queue):
         self.pos = 0
@@ -1200,10 +1262,98 @@ class ImageProcessor:
         )
         os.makedirs(self.fusion_result_dir, exist_ok=True)
         os.makedirs(self.result_dir, exist_ok=True)
+        self._init_camera_qc()
         self.getInfoFromDebug_thread = threading.Thread(target=self.getInfoFromDebug)
         self.getInfoFromDebug_thread.start()
         self.getInfoFromUI_thread = threading.Thread(target=self.getInfoFromUI)
         self.getInfoFromUI_thread.start()
+
+    # ------------------------------------------------------------------
+    # 三相机采图质量监测（2026-12-06）：只记录和预警，默认不改变 OK/NG。
+    #   XXP_CAMERA_QC=0        关闭
+    #   XXP_CAMERA_QC_SPOTS=1  另外统计点状亮点（默认关；生产图上三台相机几乎没有共视点，测不出焦面，只作参考）
+    #   XXP_FOV_CUT_NG=<px>    焦面相机切边深度超过 <px> 时该面判 NG（默认 0 = 不判）
+    # 结果：<运行目录>/相机质量/<托盘>_<时间>/逐位置.csv、汇总.md、汇总.json
+    # ------------------------------------------------------------------
+    def _init_camera_qc(self):
+        self.camera_qc = None
+        self._camera_qc_pool = None
+        if not _CQ._env_on("XXP_CAMERA_QC", "1"):
+            return
+        try:
+            # 不能用 ThreadPoolExecutor：工厂 main.py 的检测进程构造完 ImageProcessor 主函数就返回，解释器进入
+            # shutdown 状态，此后 executor.submit 一律抛 "cannot schedule new futures after interpreter shutdown"。
+            self._camera_qc_pool = _SerialWorker("camera_qc")
+            self._new_camera_qc()
+        except Exception as e:
+            log_ts(f"[相机质量] 初始化失败，已关闭: {e}")
+            self.camera_qc = None
+
+    def _new_camera_qc(self):
+        tray = self.Tray_id if getattr(self, "Tray_id", None) is not None else "tray"
+        sub = f"{tray}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        H1, H3 = load_homography_matrices()
+        self.camera_qc = _CQ.CameraQualityMonitor(os.path.join(self.run_result_dir, "相机质量", sub),
+                                                  Hs=[H1, np.eye(3), H3])
+
+    def _camera_qc_surface1(self, pos, img_back, img_focus, img_front_flipped, geom):
+        """上表面：同步算出切边（用于标注和判定），其余测量放到后台线程。返回同步结果 dict。"""
+        if self.camera_qc is None:
+            return None
+        try:
+            H1, H3 = load_homography_matrices()
+            Hs = [H1, np.eye(3), H3]
+            shapes = [img_back.shape, img_focus.shape, img_front_flipped.shape]
+            if geom is None or geom.get("reason"):
+                g = cv2.cvtColor(img_focus, cv2.COLOR_BGR2GRAY) if img_focus.ndim == 3 else img_focus
+                geom = _RF.detect_geometry_robust(g)
+            if geom.get("reason"):
+                sync = {"error": "未找到元件(" + str(geom["reason"]) + ")"}
+            else:
+                sync = _CQ.piece_coverage(geom["center"], float(geom["radius"]), Hs, shapes)
+            monitor = self.camera_qc
+            spots = _CQ._env_on("XXP_CAMERA_QC_SPOTS", "0")
+
+            def _bg():
+                try:
+                    def gray(im):
+                        return cv2.cvtColor(im, cv2.COLOR_BGR2GRAY) if im.ndim == 3 else im
+                    gb, gf, gr = gray(img_back), gray(img_focus), gray(img_front_flipped)
+                    grays = [_RF.warp_image(gb, H1, gf.shape), gf, _RF.warp_image(gr, H3, gf.shape)]
+                    rec = _CQ.analyze_position(grays, Hs, shapes, geom=geom, spots=spots)
+                    warn = monitor.add(pos, rec)
+                    if warn:
+                        log_ts(f"[相机质量] {warn}")
+                        self.image_ui_queue.put({'type': 'camera_quality', 'data': warn})
+                except Exception as e:
+                    log_ts(f"[相机质量] pos{pos} 记录失败: {e}")
+
+            self._camera_qc_pool.submit(_bg)
+            return sync
+        except Exception as e:
+            log_ts(f"[相机质量] pos{pos} 失败: {e}")
+            return None
+
+    def _camera_qc_finish_tray(self):
+        if self.camera_qc is None:
+            return
+        monitor = self.camera_qc
+
+        def _fin():
+            try:
+                md, summ = monitor.finalize()
+                txt = monitor.short_text(summ)
+                log_ts(f"[相机质量] 整盘汇总已写入 {monitor.out_dir}；{txt}")
+                self.image_ui_queue.put({'type': 'camera_quality', 'data': txt, 'summary_dir': monitor.out_dir})
+            except Exception as e:
+                log_ts(f"[相机质量] 汇总失败: {e}")
+
+        self._camera_qc_pool.submit(_fin)   # 排在本盘所有位置之后执行
+        try:
+            self._new_camera_qc()
+        except Exception as e:
+            log_ts(f"[相机质量] 新建下一盘记录失败: {e}")
+            self.camera_qc = None
 
     def load_defect_model(self, model_key="old"):
         import traceback
@@ -1363,7 +1513,17 @@ class ImageProcessor:
             log_ts("[检测流程] 开始 process_image_with_sahi")
 
             with StepTimer("圆形拟合与样品掩码", step_timings):
-                if reuse_circle_info is not None:
+                _own_circle = os.environ.get("XXP_SURF2_OWN_CIRCLE", "0").strip() in ("1", "true", "True", "yes", "on")
+                if reuse_circle_info is not None and _own_circle:
+                    # 可选：第二面自己拟圆，失败才复用第一面的圆。
+                    # 注意（2026-12-05 实测 3 轮×144 片）：默认的「复用第一面」重复性更好
+                    # （面级轮间一致率 0.83–0.86 vs 自己拟圆 0.77–0.88），因为第二面拟圆本身不稳
+                    # （每轮 3–19 张失败），所以默认不开。
+                    masked_frame, circle_info = detect_and_mask_circle(frame)
+                    if masked_frame is None or circle_info is None:
+                        print("  >> 第二面拟圆失败，回退复用第一面拟圆")
+                        masked_frame, circle_info = apply_circle_mask(frame, reuse_circle_info)
+                elif reuse_circle_info is not None:
                     masked_frame, circle_info = apply_circle_mask(frame, reuse_circle_info)
                     if masked_frame is None or circle_info is None:
                         print("  >> 警告: 复用圆 mask 失败，改为重新拟圆")
@@ -1672,7 +1832,17 @@ class ImageProcessor:
                 # 第 1 面 / 上表面：正常执行三焦面配准融合，并用融合图检测；
                 # 第 2 面 / 下表面：跳过单应矩阵加载和图像配准融合，直接用焦面图检测。
                 # ==================================================
-                if part_number == 1:
+                _s1_input = os.environ.get("XXP_SURFACE1_INPUT", "fused").strip().lower()
+                if part_number == 1 and _s1_input == "focus":
+                    # 可选：上表面直接用焦面图检测（XXP_SURFACE1_INPUT=focus）。
+                    # 2026-12-05：旧融合的平边方向检测会跳变，已在 Regis_Fusion_lixian.detect_geometry_robust 中修正；
+                    # 修正后融合图的轮间一致率（0.852）高于焦面图（0.819），故默认仍用融合图。
+                    fused_image = None
+                    warped_images = None
+                    detect_input_image = img_focus.copy()
+                    detect_input_source = "上表面焦面图（XXP_SURFACE1_INPUT=focus）"
+                    log_ts("[融合流程] 上表面使用焦面图检测（未做融合）")
+                elif part_number == 1:
                     with StepTimer("单应矩阵加载", surface_timings):
                         H1_to_ref, H3_to_ref = load_homography_matrices()
                         homographies = [H1_to_ref, np.eye(3), H3_to_ref]
@@ -1706,8 +1876,14 @@ class ImageProcessor:
                     detect_input_source = "下表面焦面图"
                     log_ts("[融合流程] 下表面跳过单应矩阵加载和图像配准融合，直接使用焦面图进行检测")
 
+                surface_qc = None
+                if part_number == 1:
+                    _geom = _RF.LAST_FUSION_GEOM if fused_image is not None else None
+                    surface_qc = self._camera_qc_surface1(pos_for_filename, img_back, img_focus, flip_img_front, _geom)
+
                 defections = []
                 res = 1
+                surface_review = False
                 result_img = None
                 defect_count = 0
                 defect_details = []
@@ -1757,31 +1933,52 @@ class ImageProcessor:
                                 'defection_size': 0,
                                 'reason': '外圆拟合失败，按 NG 处理'
                             })
+                        # 视场切边：焦面相机（检测图坐标系）里元件外圆被画面边框切掉，D 区有一段没拍到。
+                        _cut = (surface_qc or {}).get("margin_focus")
+                        if _cut is not None and _cut < 0:
+                            _txt = f"FOV CUT {-_cut:.0f}px"
+                            if result_img is not None:
+                                cv2.putText(result_img, _txt, (30, 120), cv2.FONT_HERSHEY_SIMPLEX, 1.4, (0, 0, 0), 8, cv2.LINE_AA)
+                                cv2.putText(result_img, _txt, (30, 120), cv2.FONT_HERSHEY_SIMPLEX, 1.4, (0, 165, 255), 3, cv2.LINE_AA)
+                                cv2.imwrite(current_result_pic_path, result_img)
+                            try:
+                                _cut_ng = float(os.environ.get("XXP_FOV_CUT_NG", "0") or 0)
+                            except ValueError:
+                                _cut_ng = 0.0
+                            if _cut_ng > 0 and -_cut > _cut_ng:
+                                log_ts(f"[检测流程] 视场切边 {-_cut:.0f}px > {_cut_ng:.0f}px（XXP_FOV_CUT_NG）→ 该面判 NG")
+                                res = 0
+                                defections.append({
+                                    'defection_type': 'fov_cut',
+                                    'defection_pos': (0, 0),
+                                    'defection_size': float(-_cut),
+                                    'reason': f'视场切边 {-_cut:.0f}px，D 区未完整检测'
+                                })
                         has_unqualified = any(
                             (not d.get('is_qualified', True)) and (not d.get('is_ignored', False))
                             for d in defect_details
                         )
                         if has_unqualified:
                             res = 0
-                            for defect in defect_details:
-                                if (not defect.get('is_qualified', True)) and (not defect.get('is_ignored', False)):
-                                    bbox = defect["bbox"]
-                                    defections.append({
-                                        'defection_type': defect["category"],
-                                        'defection_pos': ((bbox["x1"] + bbox["x2"]) / 2, (bbox["y1"] + bbox["y2"]) / 2),
-                                        'defection_size': max(bbox["width"], bbox["height"]),
-                                        'reason': defect.get('reason', '')
-                                    })
+                            _bad = [d for d in defect_details
+                                    if (not d.get('is_qualified', True)) and (not d.get('is_ignored', False))]
+                            if (os.environ.get("XXP_REVIEW_BORDERLINE", "1").strip() not in ("0", "false", "False", "no", "off")
+                                    and not circle_fail_ng and all(is_borderline_defect(d) for d in _bad)):
+                                surface_review = True
+                                log_ts("[检测流程] 本面超标框均为临界框 → NG 但标记待复核(review_needed)")
+                            for defect in _bad:
+                                bbox = defect["bbox"]
+                                defections.append({
+                                    'defection_type': defect["category"],
+                                    'defection_pos': ((bbox["x1"] + bbox["x2"]) / 2, (bbox["y1"] + bbox["y2"]) / 2),
+                                    'defection_size': max(bbox["width"], bbox["height"]),
+                                    'reason': ("[待复核] " if is_borderline_defect(defect) else "") + defect.get('reason', '')
+                                })
                 else:
-                    # SIL/实验室默认 fail-closed，避免无权重时随机 OK/NG 污染指标。
-                    # 工厂未设环境变量时保持历史行为（随机模拟）；SIL 默认 fail-closed
-                    _fail_closed = os.environ.get("XXP_FAIL_CLOSED")
-                    if _fail_closed is None:
-                        _fail_closed = (
-                            "1"
-                            if os.environ.get("XXP_MODE", "").lower() in ("sil", "sim", "offline")
-                            else "0"
-                        )
+                    # 模型未加载：默认 fail-closed 判 NG（2026-12-05 起工厂也默认如此）。
+                    # 旧行为是工厂随机给 OK/NG —— 一旦模型没加载上，结果完全不可重复。
+                    # 只有显式设 XXP_FAIL_CLOSED=0 才走随机模拟（仅供无相机的演示）。
+                    _fail_closed = os.environ.get("XXP_FAIL_CLOSED", "1")
                     if str(_fail_closed) == "1":
                         log_ts("[检测流程] 错误: 模型未加载，fail-closed → 判 NG（不随机）")
                         res = 0
@@ -1803,7 +2000,9 @@ class ImageProcessor:
                             'defections': defections,
                             'result_pic_path': current_result_pic_path,
                             'result_img': result_img,
-                            'circle_info': used_circle_info
+                            'circle_info': used_circle_info,
+                            'review': surface_review,
+                            'camera_qc': surface_qc
                         }
                         self.scan_part_counter = 1
                         log_ts("[样本流程] 第一部分处理完成，等待第二部分")
@@ -1811,6 +2010,9 @@ class ImageProcessor:
                         log_ts("[样本流程] 第二部分处理完成，开始合并最终结果")
                         first_part_data = self.pending_sample_data
                         final_res = 1 if first_part_data['quality'] == 1 and res == 1 else 0
+                        # 待复核：整片 NG，且每个判 NG 的面都只因临界框而 NG
+                        _ng_surfaces = [(first_part_data['quality'], first_part_data.get('review', False)), (res, surface_review)]
+                        review_needed = final_res == 0 and all(rv for q, rv in _ng_surfaces if q == 0)
                         final_defections = first_part_data['defections'] + defections
                         self.final_sample_position += 1
                         result_dir = self.result_dir
@@ -1839,7 +2041,9 @@ class ImageProcessor:
                             },
                             # 顺序保持与 surface_1 / surface_2 一致：
                             # surface_1 = 第 1 面 / 上表面，surface_2 = 第 2 面 / 下表面。
-                            'result_img': [first_part_data['result_img'], result_img]
+                            'result_img': [first_part_data['result_img'], result_img],
+                            'review_needed': review_needed,
+                            'quality_flags': self._quality_flags(first_part_data.get('camera_qc'))
                         }
                         print(final_sample_data)
                         self.image_ui_queue.put({'type': 'Sample_detection_result', 'sample_data': final_sample_data})
@@ -1850,6 +2054,7 @@ class ImageProcessor:
                         self.scan_part_counter = 0
 
                         if self.final_sample_position >= 144:
+                            self._camera_qc_finish_tray()
                             self.final_sample_position = 0
                             self.image_ui_queue.put({'type': 'info', 'data': 'finish'})
                             log_ts("[样本流程] 所有样本处理完成")
@@ -1886,6 +2091,21 @@ class ImageProcessor:
                 self.scan_part_counter = 0
                 self.current_sample_total_start = None
                 self.current_sample_processing_elapsed = 0.0
+
+    @staticmethod
+    def _quality_flags(qc):
+        """整片的采图质量标记（UI/数据库可选读取；不影响判定）。"""
+        flags = []
+        if not qc:
+            return flags
+        if qc.get("error"):
+            flags.append("上表面相机质量：" + qc["error"])
+            return flags
+        for c in _CQ.CAMS:
+            m = qc.get(f"margin_{c}")
+            if m is not None and m < 0:
+                flags.append(f"上表面{_CQ.CAM_CN[c]}相机视场切边{-m:.0f}px")
+        return flags
 
     def getInfoFromUI(self):
         while True:

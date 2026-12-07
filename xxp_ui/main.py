@@ -7,15 +7,18 @@ from multiprocessing import Process, Queue
 from image_processor_updown import ImageProcessor
 from window.login import Login
 from window.debug_liubo_all  import Debug_UI
+from window.crash_guard import install_excepthook
 
 
 def openWindow(ui_debug_queue, debug_ui_queue,ui_image_queue,image_ui_queue,exit_event):
+    install_excepthook('ui')   # 槽函数异常只记日志，不让主界面闪退
     app = QApplication(sys.argv)
     login = Login(ui_debug_queue, debug_ui_queue,ui_image_queue,image_ui_queue,exit_event)
 
     sys.exit(app.exec_())
 
 def openDebug(debug_ui_queue,ui_debug_queue,debug_image_queue,image_debug_queue):
+    install_excepthook('debug')
     app = QApplication(sys.argv)
     debug_UI = Debug_UI(debug_ui_queue,ui_debug_queue,debug_image_queue,image_debug_queue,mode='mainUICall')
     app.exec_()

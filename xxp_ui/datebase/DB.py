@@ -54,10 +54,9 @@ class DBController:
     #
     def databaseSearchAll(self):
         sql = 'select * from sample'
-        self.lock.acquire()
-        self.cursor.execute(sql)
-        results = self.cursor.fetchall()
-        self.lock.release()
+        with self.lock:  # 出错也释放锁（原来 acquire/release 之间一条 SQL 报错，锁永不释放，之后所有数据库操作卡死）
+            self.cursor.execute(sql)
+            results = self.cursor.fetchall()
         print(results)
         return results
         # self.cursor.execute(sql)
@@ -68,32 +67,29 @@ class DBController:
         print('数据库新增工装盘记录')
         sql = "INSERT INTO tray (Detect_time) VALUES(now())"
 
-        self.lock.acquire()
-        self.cursor.execute(sql)
-        self.db.commit()
-        self.lock.release()
+        with self.lock:
+            self.cursor.execute(sql)
+            self.db.commit()
 
 
     def getLastTrayId(self):
         sql = 'SELECT MAX(Tray_id) AS id FROM tray;'
-        self.lock.acquire()
-        self.cursor.execute(sql)
+        with self.lock:
+            self.cursor.execute(sql)
 
-        self.db.commit()
-        results = self.cursor.fetchall()[0]['id']
-        self.lock.release()
+            self.db.commit()
+            results = self.cursor.fetchall()[0]['id']
         if results is None:
             return 1
         return results + 1
 
     def getLastSampleId(self):
         sql = 'SELECT MAX(Sample_id) AS id FROM sample;'
-        self.lock.acquire()
-        self.cursor.execute(sql)
+        with self.lock:
+            self.cursor.execute(sql)
 
-        self.db.commit()
-        results = self.cursor.fetchall()[0]['id']
-        self.lock.release()
+            self.db.commit()
+            results = self.cursor.fetchall()[0]['id']
         if results is None:
             return 1
         return results + 1
@@ -108,13 +104,12 @@ class DBController:
         val = (Tray_id, quality, pic_path, pos, defection_num)
         sql = "INSERT INTO sample (Tray_id,quality,pic_path,pos,defection_num) VALUES(%s,%s,%s,%s,%s)"
 
-        self.lock.acquire()
-        self.cursor.execute(sql, val)
+        with self.lock:
+            self.cursor.execute(sql, val)
 
-        self.db.commit()
-        # last_insert_id = self.cursor.lastrowid
-        # # print(last_insert_id)
-        self.lock.release()
+            self.db.commit()
+            # last_insert_id = self.cursor.lastrowid
+            # # print(last_insert_id)
         # return last_insert_id
 
     def addNewDefectionToDB(self, data):
@@ -126,11 +121,10 @@ class DBController:
         val = (Sample_id, defection_type, defection_pos, defection_size)
         sql = "INSERT INTO defection (Sample_id,defection_type,defection_pos,defection_size) VALUES(%s,%s,%s,%s)"
 
-        self.lock.acquire()
-        self.cursor.execute(sql, val)
+        with self.lock:
+            self.cursor.execute(sql, val)
 
-        self.db.commit()
-        self.lock.release()
+            self.db.commit()
 
     # def addNewPictureToDB(self, data):
     #     qrcode = data['qrcode']
@@ -159,10 +153,9 @@ class DBController:
     #
     def getTrayInfo(self):
         sql = 'select * from tray order by Tray_id desc limit %d,%d' % (self.history_begin_num, self.history_show_num)
-        self.lock.acquire()
-        self.cursor.execute(sql)
-        results = self.cursor.fetchall()
-        self.lock.release()
+        with self.lock:
+            self.cursor.execute(sql)
+            results = self.cursor.fetchall()
         begin = self.history_begin_num
         show = self.history_show_num
         self.history_begin_num = self.history_begin_num + self.history_show_num
@@ -171,36 +164,32 @@ class DBController:
         # print(results)
     def getOneTray(self,Tray_id):
         sql = 'select * from tray where Tray_id=%d' % Tray_id
-        self.lock.acquire()
-        self.cursor.execute(sql)
-        results = self.cursor.fetchall()[0]
-        self.lock.release()
+        with self.lock:
+            self.cursor.execute(sql)
+            results = self.cursor.fetchall()[0]
         return results
 
     def getSampleBelongToTray(self, Tray_id):
         sql = 'select * from sample where Tray_id=%d' % Tray_id
-        self.lock.acquire()
-        self.cursor.execute(sql)
-        results = self.cursor.fetchall()
-        self.lock.release()
+        with self.lock:
+            self.cursor.execute(sql)
+            results = self.cursor.fetchall()
         print(results)
         return results
 
     def getDefectionBelongToSample(self, Sample_id):
         sql = 'select * from defection where Sample_id=%d' % Sample_id
-        self.lock.acquire()
-        self.cursor.execute(sql)
-        results = self.cursor.fetchall()
-        self.lock.release()
+        with self.lock:
+            self.cursor.execute(sql)
+            results = self.cursor.fetchall()
         print(results)
         return results
 
     def getTrayDetectTime(self, Tray_id):
         sql = 'select * from tray where Tray_id=%d' % Tray_id
-        self.lock.acquire()
-        self.cursor.execute(sql)
-        results = self.cursor.fetchall()
-        self.lock.release()
+        with self.lock:
+            self.cursor.execute(sql)
+            results = self.cursor.fetchall()
         print(results)
         return str(results[0]['Detect_time'])
 
@@ -215,10 +204,9 @@ class DBController:
 
     def getTrayDetectDuration(self, Tray_id):
         sql = 'select Detect_duration from tray where Tray_id=%d' % Tray_id
-        self.lock.acquire()
-        self.cursor.execute(sql)
-        results = self.cursor.fetchall()
-        self.lock.release()
+        with self.lock:
+            self.cursor.execute(sql)
+            results = self.cursor.fetchall()
         if not results:
             return None
         return results[0].get('Detect_duration')
@@ -226,24 +214,21 @@ class DBController:
     # 推送
     def getDefectionByPos(self, Tray_id, pos):
         sql = 'select * from sample where Tray_id=%d and pos=%d' % (Tray_id, pos)
-        self.lock.acquire()
-        self.cursor.execute(sql)
-        results = self.cursor.fetchall()[0]['Sample_id']
-        self.lock.release()
+        with self.lock:
+            self.cursor.execute(sql)
+            results = self.cursor.fetchall()[0]['Sample_id']
         sql = 'select * from defection where Sample_id=%d' % results
-        self.lock.acquire()
-        self.cursor.execute(sql)
-        results = self.cursor.fetchall()
-        self.lock.release()
+        with self.lock:
+            self.cursor.execute(sql)
+            results = self.cursor.fetchall()
         print(results)
         return results
 
     def countSampleOfTray(self,Tray_id):
         sql = f'SELECT SUM(CASE WHEN quality = 1 THEN 1 ELSE 0 END) AS 合格_count,SUM(CASE WHEN quality != 1 THEN 1 ELSE 0 END)  AS 不合格_count FROM sample WHERE Tray_id = {Tray_id};'
-        self.lock.acquire()
-        self.cursor.execute(sql)
-        results = self.cursor.fetchall()[0]
-        self.lock.release()
+        with self.lock:
+            self.cursor.execute(sql)
+            results = self.cursor.fetchall()[0]
         good_count=results['合格_count'] or 0
         bad_count = results['不合格_count'] or 0
         return int(good_count), int(bad_count)
@@ -264,10 +249,9 @@ class DBController:
             GROUP BY 
                 d.defection_type;
         '''
-        self.lock.acquire()
-        self.cursor.execute(sql)
-        results = self.cursor.fetchall()
-        self.lock.release()
+        with self.lock:
+            self.cursor.execute(sql)
+            results = self.cursor.fetchall()
         # print(results)
         return results
     #
@@ -290,24 +274,18 @@ class DBController:
         sql5 = 'TRUNCATE TABLE defection;'
         sql6 = 'ALTER TABLE defection AUTO_INCREMENT = 1;'
 
-        self.lock.acquire()
-        self.cursor.execute(sql1)
-        self.lock.release()
-        self.lock.acquire()
-        self.cursor.execute(sql2)
-        self.lock.release()
-        self.lock.acquire()
-        self.cursor.execute(sql3)
-        self.lock.release()
-        self.lock.acquire()
-        self.cursor.execute(sql4)
-        self.lock.release()
-        self.lock.acquire()
-        self.cursor.execute(sql5)
-        self.lock.release()
-        self.lock.acquire()
-        self.cursor.execute(sql6)
-        self.lock.release()
+        with self.lock:
+            self.cursor.execute(sql1)
+        with self.lock:
+            self.cursor.execute(sql2)
+        with self.lock:
+            self.cursor.execute(sql3)
+        with self.lock:
+            self.cursor.execute(sql4)
+        with self.lock:
+            self.cursor.execute(sql5)
+        with self.lock:
+            self.cursor.execute(sql6)
         return
 
 

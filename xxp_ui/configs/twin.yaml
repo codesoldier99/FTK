@@ -1,0 +1,62 @@
+# 工厂孪生 SIL 的物理参数（xxp_platform/sim_factory/world.py）
+# 标“待标定”的值没有工厂实测数据，是按代码和图像推断的，拿到实测值后改这里即可。
+
+time_scale: 1.0            # 物理时长倍率：1 = 真实时间；0.1 = 运动/曝光快 10 倍（工厂代码自己的 sleep 不变）
+
+scene:
+  # 场景图：每个孔、每个面、每台相机一张，文件名 pos{孔号}_surface{1上|2下}_{焦后|焦面|焦前}.jpg
+  # 用工厂检测流程保存的 融合结果/pre_fusion_images（焦前图已水平翻转，相机原始帧要翻回去）
+  dir: "E:/20261204_175539_8/20261204_175539_553/融合结果/pre_fusion_images"   # 第 8 轮；不存在时依次退到第 9、7 轮、sil_data/demo_batches
+  front_flipped: true
+
+tray:
+  origin_mm: [-12.3, -27.3]   # 第 1 孔实际中心 = 工厂 Debug 界面默认扫描起点（doubleSpinBox_16/17）
+  offset_mm: [0.0, 0.0]       # 故障注入：整盘偏移（实测第 7/8 轮约 55 px）
+  hole_jitter_mm: 0.0         # 故障注入：每孔随机偏差 σ（实测孔位残差约 17 px）
+  capture_radius_mm: 2.25     # 光轴离孔中心超过半个孔距 → 视野里没有元件
+
+optics:
+  px_per_mm: 500              # 待标定：像面比例（元件 ≈1960 px）
+  image_sign: [-1, -1]        # 待标定：载物台 +X/+Y 时元件在图像里的移动方向
+  dof_mm: 0.01                # 待标定：景深
+  blur_px_per_mm: 200         # 待标定：超出景深后每 mm 离焦的高斯 σ（px）
+  ref_exposure_us: settled    # 录制场景图时的曝光；settled = 取相机启动 2 s 后实际生效的曝光
+                              # 也可写成 {DA3827093: 40000, DA3562117: 20000, DA3562103: 7000}
+  noise_std: 0.0              # 读出噪声（灰度）；0 = 输出与录制图逐像素一致
+  background_level: 6         # 暗场背景灰度
+
+focus_table:                  # 生成给工厂代码读的 工装盘焦面2.csv（列：孔号, 上表面 Z, 下表面 Z，mm）
+  csv: auto                   # auto = sil_data/twin/工装盘焦面2.csv
+  upper_mm: 6.018             # 来自 bottom_pos.txt 的自动对焦记录（交替出现的两个高度）
+  lower_mm: 6.444
+  tilt_mm_per_mm: [0.0, 0.0]
+  true_offset_mm: 0.0         # 故障注入：实际焦面 − 焦面表（托盘/元件厚度变化）
+
+stage:                        # Galil 载物台
+  counts_per_mm: 6400         # 工厂代码 TPA/6400
+  speed_mm_s: 20              # 待标定
+  accel_mm_s2: 200            # 待标定
+  limits_mm: {x: [-55, 55], y: [-60, 60]}
+  initial_mm: last_hole       # 开机位置：last_hole = 上一盘扫完停在第 144 孔；也可写 [0, 0]（刚回零）
+  xq_latency_ms: 0            # 故障注入：XQ 程序启动延迟（期间 pMOVEX= 仍返回 0）
+  cmd_latency_ms: 1.0         # 待标定：GCommand 以太网往返时间（真 gclib 在 DLL 里等待，期间不占 Python GIL）
+
+zaxis:                        # 正运动 ZMC，轴 0
+  units_per_mm: 1000          # 工厂 MoveAbs(mm*1000)，GetMpos*40/40000 → mm
+  accel_units_s2: 20000       # 待标定
+  limits_mm: [0, 30]
+  initial_mm: 6.0
+  trigger_output: 0           # OP0 上升沿硬触发相机
+  cmd_latency_ms: 0.3         # 待标定：ZAux 函数以太网往返时间
+
+camera:
+  serials: [DA3827093, DA3562117, DA3562103]   # 焦后 / 焦前 / 焦面
+  open_delay_ms: 200          # USB3 相机打开句柄耗时（期间设参数返回 MV_E_HANDLE，与真 SDK 一致）
+  readout_ms: 30              # 2048×2048 8bit 传输时间
+  free_run_fps: 5
+  offline: []                 # 故障注入：掉线相机序列号
+  drop_prob: 0.0              # 故障注入：丢帧概率
+
+light:
+  initial_on: true
+  port: COM3

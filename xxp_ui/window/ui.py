@@ -1,4 +1,5 @@
 # import halcon as ha
+import json
 import queue
 import threading
 import time
@@ -396,6 +397,12 @@ class MyWindow(QMainWindow):
             else:
                 self.detect_button.changeButtonType(pos, 'fail')
             notification_manager.show_notification(f'检测中...({pos}/144)')
+        if msg.get('type') == 'camera_quality':
+            # 相机质量预警 / 整盘汇总（image_processor_updown._camera_qc_*）
+            try:
+                notification_manager.set_sticky(str(msg.get('data', '')))
+            except Exception as e:
+                print(f"[UI] camera_quality: {e}")
         if msg['type']=='info':
             if msg['data']=='finish':
                 end_time = time.time()
@@ -445,7 +452,8 @@ class MyWindow(QMainWindow):
             data = {
                 'Sample_id': sample_id,
                 'defection_type': defection['defection_type'],
-                'defection_pos': str(defection['defection_pos']),
+                # 必须是合法 JSON：工厂表里 defection_pos 是 json 列，str((x, y)) 得到 "(x, y)" 会被 MySQL 拒绝（3140）
+                'defection_pos': json.dumps([float(v) for v in defection['defection_pos']]),
                 'defection_size': defection["defection_size"]}
             self.myDatabase.addNewDefectionToDB(data)
 
@@ -911,8 +919,9 @@ class MyWindow(QMainWindow):
             'type': 'Control',
             'func': 'Stop'
         }
-        self.ui_debug_queue.put(msg)
-        self.debug_ui.stop_flag = True
+        self.ui_debug_queue.put(msg)   # Debug 进程收到后置 stop_flag，扫描线程在下一个孔前停下
+        # 原来这里还有 self.debug_ui.stop_flag = True：Debug_UI 在另一个进程，MyWindow 没有 debug_ui 属性，
+        # 抛 AttributeError 导致主界面闪退（0xC0000409）。已删除。
         self.ui.runBtn.setEnabled(True)
 
 

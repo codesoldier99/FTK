@@ -12,6 +12,18 @@ class NotificationManager:
     def __init__(self):
         if not hasattr(self, 'notification_label'):  # 避免重复初始化
             self.notification_label = None
+        if not hasattr(self, 'sticky'):
+            self.sticky = ""
+
+    def set_sticky(self, text: str):
+        """常驻后缀（如相机质量预警）：之后每条通知后面都会带上，直到被替换或清空。"""
+        self.sticky = str(text or "")
+        if self.notification_label:
+            try:
+                cur = self.notification_label.text().split("  ｜  ")[0]
+                self.show_notification(cur)
+            except Exception:
+                pass
 
     def set_notification_label(self, label: QLabel):
         """设置通知栏的 QLabel"""
@@ -22,7 +34,10 @@ class NotificationManager:
         """显示通知（不刷屏打印，避免影响性能）"""
         if self.notification_label:
             try:
-                self.notification_label.setText(str(message)[:500])
+                msg = str(message)
+                if self.sticky:
+                    msg = f"{msg}  ｜  {self.sticky}"
+                self.notification_label.setText(msg[:500])
             except Exception as e:
                 print(f"[notify] setText failed: {e}")
         else:

@@ -44,6 +44,19 @@ CAM_BACK = "DA3827093"  # 焦后
 CAM_FRONT = "DA3562117" # 焦前
 CAM_FOCU = "DA3562103"  # 焦面
 
+# —— 路径：工厂默认值不变；换机器（实验室 / 工厂孪生 SIL）时用环境变量重定向 ——
+_FACTORY_PROJECT = r'D:\zycgit\ZDevelop_Confocal\xxp_ui'
+_THIS_PROJECT = str(Path(__file__).resolve().parents[1])
+FTKPIC_ROOT = os.environ.get('XXP_FTKPIC_ROOT', 'E:/ftkpic')
+FOCUS_TABLE_CSV = os.environ.get('XXP_FOCUS_TABLE', r"C:\Users\Administrator\Desktop\工装盘焦面2.csv")
+
+
+def _project_path(p):
+    """工厂工程目录（_FACTORY_PROJECT）下的路径；本机没有该目录时换成本工程目录。"""
+    if os.path.isdir(_FACTORY_PROJECT) or not p.startswith(_FACTORY_PROJECT):
+        return p
+    return _THIS_PROJECT + p[len(_FACTORY_PROJECT):]
+
 def find_first_local_max_index_numpy(lst):
     """
     在列表中找到第一个极大值（局部最大值）的索引。
@@ -148,9 +161,9 @@ class Debug_UI(QtWidgets.QMainWindow):
         self.x_pos_list=[]
         self.is_stopping_x=0
         self.is_stopping_y=0
-        self.save_path_layerScan = r'E:\ftkpic\layerscan'
-        self.save_path_snakeScan = r'E:\ftkpic\snakescan'
-        self.save_path_triggerScan = r'E:\ftkpic\trigger'
+        self.save_path_layerScan = os.path.join(FTKPIC_ROOT, 'layerscan')
+        self.save_path_snakeScan = os.path.join(FTKPIC_ROOT, 'snakescan')
+        self.save_path_triggerScan = os.path.join(FTKPIC_ROOT, 'trigger')
 
         self.layerscan_queue = queue.Queue()
 
@@ -159,7 +172,7 @@ class Debug_UI(QtWidgets.QMainWindow):
         self.step_z = 0
         self.camera_save = 0
         # 按钮绑定
-        uic.loadUi(r'D:\zycgit\ZDevelop_Confocal\xxp_ui\ui\debug.ui', self)  # 加载UI文件
+        uic.loadUi(_project_path(r'D:\zycgit\ZDevelop_Confocal\xxp_ui\ui\debug.ui'), self)  # 加载UI文件
         if not mode == 'mainUICall':
             self.show()
         self.btn_save_105.clicked.connect(self.move_x)
@@ -244,10 +257,16 @@ class Debug_UI(QtWidgets.QMainWindow):
         # self.model = SwinFusionContrastive3().to(self.device)
         # self.model.load_state_dict(torch.load(r'D:\zycgit\ZDevelop_Confocal\xxp_ui\window\autofocus_dp/best_model.pth'))
 
-        self.model = SwinFusion_single().to(self.device)
-        self.model.load_state_dict(
-            torch.load(r'D:\zycgit\ZDevelop_Confocal\xxp_ui\bestxinxinxin.pth', weights_only=False)[
-                'model_state_dict'])
+        _swin_pth = _project_path(r'D:\zycgit\ZDevelop_Confocal\xxp_ui\bestxinxinxin.pth')
+        if os.path.exists(_swin_pth):
+            self.model = SwinFusion_single().to(self.device)
+            self.model.load_state_dict(
+                torch.load(_swin_pth, weights_only=False)[
+                    'model_state_dict'])
+        else:
+            # 本机没有深度对焦模型：只影响「深度对焦」按钮（dp_focus），检测扫描不用它
+            self.model = None
+            print(f'未找到深度对焦模型 {_swin_pth}，深度对焦不可用')
 
     @pyqtSlot(dict)
     def getInfoFromUI(self,msg):
@@ -324,7 +343,7 @@ class Debug_UI(QtWidgets.QMainWindow):
     def scan_xy(self):
         delaytime=1
 
-        self.save_path_snakeScan = 'E:/ftkpic/snakescan/'+self.date_folder + '-' + self.time_folder
+        self.save_path_snakeScan = FTKPIC_ROOT + '/snakescan/'+self.date_folder + '-' + self.time_folder
         os.makedirs(self.save_path_snakeScan, exist_ok=True)
         os.makedirs(self.save_path_snakeScan+'/焦前', exist_ok=True)
         os.makedirs(self.save_path_snakeScan + '/焦后', exist_ok=True)
@@ -433,10 +452,11 @@ class Debug_UI(QtWidgets.QMainWindow):
         self.image_data={}
         self.surface_buffer=[]
         self.stop_flag=False
+        self.scan_groups_sent = 0      # 已发给检测进程的“面”数（三相机一组）
         self.img_get_finished = True
         self.camera_save = 0
         self.thread_run_status = 'idle'
-        self.save_path_snakeScan = 'E:/ftkpic/snakescan/' + self.date_folder + '-' + self.time_folder
+        self.save_path_snakeScan = FTKPIC_ROOT + '/snakescan/' + self.date_folder + '-' + self.time_folder
         os.makedirs(self.save_path_snakeScan, exist_ok=True)
         os.makedirs(self.save_path_snakeScan + '/焦前', exist_ok=True)
         os.makedirs(self.save_path_snakeScan + '/焦后', exist_ok=True)
@@ -475,12 +495,22 @@ class Debug_UI(QtWidgets.QMainWindow):
 
             # self.status = 'xy_scan'
             self.status ='snake_scan'
-            df = pd.read_csv(r"C:\Users\Administrator\Desktop\工装盘焦面2.csv", header=None)#指定文件编码参数
+            df = pd.read_csv(FOCUS_TABLE_CSV, header=None)#指定文件编码参数
             a_column_data=df.iloc[:, 1].tolist()#上表面
             b_column_data = df.iloc[:, 2].tolist()#下表面
             index = 0
+            if xy_pos:   # 原来第 1 孔只移动 Y：冷启动时 X 不在起点会拍偏
+                self.g.GCommand(f'pPOSX={xy_pos[0][0]}')
+                self.g.GCommand('XQ  # MOVEX,1')
+                self.xy_status()
             for (i, pos) in enumerate(xy_pos):
                 #     y_now = xy_pos[0][1]
+                if self.stop_flag:   # 主界面“停止”→ Control/Stop → stop_flag；在下一个孔开始前停下
+                    print(f'收到停止指令，扫描在第 {i + 1} 孔前停止')
+                    self.status = None
+                    if self.debug_ui_queue:
+                        self.debug_ui_queue.put({'type': 'error', 'data': f'扫描已停止（完成 {i} 孔）'})
+                    break
 
                 if i % 12 == 0:
                     y_now = xy_pos[i][1]
@@ -497,7 +527,7 @@ class Debug_UI(QtWidgets.QMainWindow):
                     self.z_status()
                     self.camera_save = 4
                     self.status = 'snake_scan'
-                    self.takePhoto()
+                    self._shoot_and_wait()
                     time.sleep(1)
                     print("拍了A")
 
@@ -507,7 +537,7 @@ class Debug_UI(QtWidgets.QMainWindow):
                     sleep(0.5)
                     self.camera_save = 4
                     self.status = 'snake_scan'
-                    self.takePhoto()
+                    self._shoot_and_wait()
                     print("拍了B")
                     time.sleep(0.5)
 
@@ -530,7 +560,7 @@ class Debug_UI(QtWidgets.QMainWindow):
                     # self.condition.wait_for(lambda: self.thread_run_status == 'xy')
                     self.camera_save = 4
                     self.status = 'snake_scan'
-                    self.takePhoto()
+                    self._shoot_and_wait()
                     # while not self.img_get_finished:
                     #     pass
                     # self.img_get_finished = False
@@ -542,7 +572,7 @@ class Debug_UI(QtWidgets.QMainWindow):
                     # sleep(0.2)
                     self.camera_save = 4
                     self.status ='snake_scan'
-                    self.takePhoto()
+                    self._shoot_and_wait()
                     # while not self.img_get_finished:
                     #     pass
                     # self.img_get_finished = False
@@ -555,6 +585,31 @@ class Debug_UI(QtWidgets.QMainWindow):
 
 
 
+
+    def _shoot_and_wait(self, timeout=1.5):
+        """触发三相机，并等这一面的三帧都被处理、作为一组发出后再返回。
+
+        原来触发后立即换 Z 拍下一面：上一面的帧晚到时会被算进下一面（同一相机两帧、另一台缺帧，
+        检测进程 KeyError 丢掉这一面），或者上一面发出时把 camera_save 清零导致下一面的帧被忽略。
+        超时（丢帧）时清掉残帧补拍一次，仍不齐就记日志继续（与原来行为相同）。
+        """
+        for attempt in range(2):
+            n0 = getattr(self, 'scan_groups_sent', 0)
+            self.takePhoto()
+            t0 = time.time()
+            while getattr(self, 'scan_groups_sent', 0) <= n0:
+                if time.time() - t0 > timeout:
+                    break
+                time.sleep(0.005)
+            else:
+                return True
+            print(f'[分组] 等三帧超时 {timeout}s（已到 {self.camera_save_index} 帧），第 {attempt + 1} 次')
+            if attempt == 0:
+                self.image_data = {}
+                self.camera_save_index = 0
+                self.camera_save = 4
+                self.status = 'snake_scan'
+        return False
 
 # 自动对焦
     def autofocus(self,mode):
@@ -751,7 +806,7 @@ class Debug_UI(QtWidgets.QMainWindow):
         scan_up=self.doubleSpinBox_9.value()
         scan_down=self.doubleSpinBox_14.value()
         scan_step=self.doubleSpinBox_13.value()
-        base_path = "E:/ftkpic/layerscan"  # 指定基础路径
+        base_path = FTKPIC_ROOT + "/layerscan"  # 指定基础路径
         date_folder_path = os.path.join(base_path, self.date_folder)
         os.makedirs(date_folder_path, exist_ok=True)  # 如果文件夹已存在则忽略
 
@@ -782,7 +837,7 @@ class Debug_UI(QtWidgets.QMainWindow):
         self.auto_image_name = [round(start - i * step, 2) for i in range(num_points)]
         # self.auto_image_name = np.arange(scan_up,)
 
-        base_path = "E:/ftkpic/auto_focus_sample"  # 指定基础路径
+        base_path = FTKPIC_ROOT + "/auto_focus_sample"  # 指定基础路径
         os.makedirs(base_path, exist_ok=True)  # 如果文件夹已存在则忽略
 
         sample_dir = f'{len([p for p in Path(base_path).iterdir() if p.is_dir()])+1}'
@@ -1126,7 +1181,7 @@ class Debug_UI(QtWidgets.QMainWindow):
                     #flipped_img = img.transpose(Image.FLIP_LEFT_RIGHT)
                     img.save(
                          rf"{self.save_path_triggerScan}\焦后\{self.date_folder + '-' + self.time_folder}.bmp")
-                    overwrite_dir = r"D:\zycgit\ZDevelop_Confocal\xxp_ui\Algorithm\demo_img\demo"
+                    overwrite_dir = _project_path(r"D:\zycgit\ZDevelop_Confocal\xxp_ui\Algorithm\demo_img\demo")
                     if not os.path.exists(overwrite_dir):
                         os.makedirs(overwrite_dir)
                     overwrite_save_path = rf"{overwrite_dir}\焦后.bmp"
@@ -1153,7 +1208,7 @@ class Debug_UI(QtWidgets.QMainWindow):
                     flipped_img = img.transpose(Image.FLIP_LEFT_RIGHT)
                     flipped_img.save(
                         rf"{self.save_path_triggerScan}\焦前\{self.date_folder + "-" + self.time_folder}.bmp")
-                    overwrite_dir = r"D:\zycgit\ZDevelop_Confocal\xxp_ui\Algorithm\demo_img\demo"
+                    overwrite_dir = _project_path(r"D:\zycgit\ZDevelop_Confocal\xxp_ui\Algorithm\demo_img\demo")
                     if not os.path.exists(overwrite_dir):
                         os.makedirs(overwrite_dir)
                     overwrite_save_path = rf"{overwrite_dir}\焦前.bmp"
@@ -1182,7 +1237,7 @@ class Debug_UI(QtWidgets.QMainWindow):
                     #flipped_img = img.transpose(Image.FLIP_LEFT_RIGHT)
                     img.save(
                         rf"{self.save_path_triggerScan}\焦面\{self.date_folder + "-" + self.time_folder}.bmp")
-                    overwrite_dir = r"D:\zycgit\ZDevelop_Confocal\xxp_ui\Algorithm\demo_img\demo"
+                    overwrite_dir = _project_path(r"D:\zycgit\ZDevelop_Confocal\xxp_ui\Algorithm\demo_img\demo")
                     if not os.path.exists(overwrite_dir):
                         os.makedirs(overwrite_dir)
                     overwrite_save_path = rf"{overwrite_dir}\焦面.bmp"
@@ -1279,6 +1334,10 @@ class Debug_UI(QtWidgets.QMainWindow):
                     #     # 这里可以触发 UI 的完成消息
                     #     print("本盘 144 个样本已全部发送至处理队列")
                 if self.camera_save_index>=3:
+                    missing = [sn for sn in (CAM_BACK, CAM_FRONT, CAM_FOCU) if sn not in self.image_data]
+                    if missing:
+                        print(f'[分组] 警告：本组缺相机 {missing}（某台相机重复到帧），检测进程会丢弃这一面')
+                    self.scan_groups_sent = getattr(self, 'scan_groups_sent', 0) + 1
                     self.indexofsurface = ~self.indexofsurface
                     self.xxp_pos += 1
                     if self.debug_image_queue:
