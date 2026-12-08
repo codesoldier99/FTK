@@ -100,3 +100,17 @@ def make_world(tmp_path):
     if W2._WORLD is not None:
         W2._WORLD.close()
     W2._WORLD = None
+
+
+_QAPP = None
+
+
+@pytest.fixture(scope="session", autouse=True)
+def qapp():
+    """整个测试会话只建一个 QApplication。各测试自己建的局部 QApplication 在函数结束时被回收，
+    之后的工厂界面 / Debug_UI 里的 QTimer 会报 “wrapped C/C++ object has been deleted”。"""
+    global _QAPP
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PyQt5.QtWidgets import QApplication
+    _QAPP = QApplication.instance() or QApplication(sys.argv)
+    yield _QAPP

@@ -285,6 +285,8 @@ class Debug_UI(QtWidgets.QMainWindow):
 
                 if msg['func'] == 'Stop':
                     self.stop_flag = True
+                if msg['func'] == 'SelfCheck':
+                    self.start_self_check()
                 if msg['func'] == 'Move':
                     button_num = int(msg['button_num'])
                     self.g.GCommand(f'pPOSX={ self.xy_pos[button_num][0]}')
@@ -585,6 +587,109 @@ class Debug_UI(QtWidgets.QMainWindow):
 
 
 
+
+    # ------------------------------------------------------------------ 开盘前一键自检
+    def start_self_check(self):
+        """主界面“自检”按钮 → Control/SelfCheck。拍 5 个孔（四角 + 中心）的上表面，判断能否开始检测。"""
+        t = getattr(self, 'thread_xy_scan1', None)
+        sc = getattr(self, 'thread_self_check', None)
+        if (t is not None and t.is_alive()) or (sc is not None and sc.is_alive()):
+            if self.debug_ui_queue:
+                self.debug_ui_queue.put({'type': 'self_check', 'data': {
+                    'level': '不通过', 'ok': False, 'busy': True, 'items': [],
+                    'text': '正在扫描或自检，稍后再试'}})
+            return
+        args = (self.doubleSpinBox_16.value(), self.doubleSpinBox_17.value())   # 与 botton_focus 相同的起点
+        self.thread_self_check = threading.Thread(target=self.self_check_thread, args=args, daemon=True)
+        self.thread_self_check.start()
+
+    def _self_check_grab(self, timeout=1.5):
+        """触发一次，等三台相机各一帧；缺帧时补拍一次。返回 序列号 → 帧。"""
+        for _ in range(2):
+            self._sc_frames = {}
+            self.status = 'self_check'
+            self.takePhoto()
+            t0 = time.time()
+            while len(self._sc_frames) < 3 and time.time() - t0 < timeout:
+                time.sleep(0.005)
+            if len(self._sc_frames) >= 3:
+                break
+        self.status = None
+        return dict(self._sc_frames)
+
+    def _read_exposures(self):
+        out = {}
+        try:
+            from window.control.MvImport.CameraParams_header import MVCC_FLOATVALUE
+        except Exception:
+            MVCC_FLOATVALUE = None
+        for c in getattr(self, 'camList', []) or []:
+            try:
+                st = MVCC_FLOATVALUE() if MVCC_FLOATVALUE else type('St', (), {'fCurValue': None})()
+                ret = c['cam'].MV_CC_GetFloatValue("ExposureTime", st)
+                out[c['number']] = float(st.fCurValue) if ret == 0 and st.fCurValue is not None else None
+            except Exception:
+                out[c['number']] = None
+        return out
+
+    def self_check_thread(self, x_start, y_start):
+        from Algorithm import self_check as SC
+        from Algorithm.Regis_Fusion.homography_loader import load_homography_matrices
+        prev_timestatus = self.timestatus
+        self.timestatus = False              # 停掉空闲预览触发，避免混入预览帧
+        self.stop_flag = False
+        self.camera_save = 0
+        stamp = datetime.now().strftime("%Y-%m-%d-%H-%M-%S")
+        out_dir = os.path.join(FTKPIC_ROOT, 'selfcheck', stamp)
+        report = None
+        try:
+            if self.debug_ui_queue:
+                self.debug_ui_queue.put({'type': 'self_check_progress', 'data': '自检中：移动到第 1/5 个孔'})
+            H1, H3 = load_homography_matrices()
+            Hs = [H1, np.eye(3), H3]
+            xy = getposxy(x_start, y_start)
+            df = pd.read_csv(FOCUS_TABLE_CSV, header=None)
+            z_upper = df.iloc[:, 1].tolist()
+            records = {}
+            os.makedirs(out_dir, exist_ok=True)
+            for k, hole in enumerate(SC.SELF_CHECK_HOLES):
+                if self.stop_flag:
+                    raise RuntimeError('收到停止指令，自检中止')
+                i = hole - 1
+                self.g.GCommand(f'pPOSX={xy[i][0]}')
+                self.g.GCommand(f'pPOSY={xy[i][1]}')
+                self.g.GCommand('XQ  # MOVEX,1')
+                self.xy_status()
+                self.g.GCommand('XQ  # MOVEY,2')
+                self.xy_status()
+                self.move_z_up(z_upper[i])
+                self.z_status()
+                frames = self._self_check_grab()
+                for sn, f in frames.items():
+                    im = cv2.flip(f, 1) if sn == SC.CAM_FRONT else f
+                    cv2.imencode('.jpg', im)[1].tofile(os.path.join(out_dir, f'pos{hole}_{SC.SERIAL_CN.get(sn, sn)}.jpg'))
+                records[hole] = SC.measure_hole({s: frames.get(s) for s in (SC.CAM_BACK, SC.CAM_FRONT, SC.CAM_FOCU)}, Hs)
+                if self.debug_ui_queue and k + 1 < len(SC.SELF_CHECK_HOLES):
+                    self.debug_ui_queue.put({'type': 'self_check_progress',
+                                             'data': f'自检中：已拍 {k + 1}/{len(SC.SELF_CHECK_HOLES)} 个孔'})
+            report = SC.evaluate(records, self._read_exposures(), Hs)
+            report['report_dir'] = SC.save_report(out_dir, report, records)
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            if self.stop_flag:      # 人为停止：不算不通过，保留上一次自检结果
+                report = {'level': '未完成', 'ok': True, 'aborted': True, 'items': [],
+                          'text': '自检已停止（未完成）', 'report_dir': out_dir}
+            else:
+                report = {'level': '不通过', 'ok': False, 'items': [{'level': '不通过', 'name': '自检流程', 'detail': str(e)}],
+                          'text': f'自检不通过，不能开始检测：自检流程出错（{e}）', 'report_dir': out_dir}
+        finally:
+            self.status = None
+            self.timestatus = prev_timestatus
+        print('[自检]', report['text'])
+        if self.debug_ui_queue:
+            self.debug_ui_queue.put({'type': 'self_check', 'data': report})
+        return report
 
     def _shoot_and_wait(self, timeout=1.5):
         """触发三相机，并等这一面的三帧都被处理、作为一组发出后再返回。
@@ -1161,6 +1266,9 @@ class Debug_UI(QtWidgets.QMainWindow):
 #                 break
 #     #
     def camera_get_img(self,frame,number):
+        if getattr(self, 'status', None) == 'self_check':   # 开盘前自检：只收帧，不走保存/分组
+            self._sc_frames[number] = frame.copy()
+            return
 # 相机按钮取图
 #         print('chufa',self.timestatus,self.autofocus_flag)
 #         if self.flag == 'zdjj':

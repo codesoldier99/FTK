@@ -1,5 +1,6 @@
 # import halcon as ha
 import json
+import os
 import queue
 import threading
 import time
@@ -162,6 +163,11 @@ class MyWindow(QMainWindow):
         self.ui.setBtn_3.clicked.connect(lambda :self.ui.stackedWidget_2.setCurrentIndex(4))
         self.ui.runBtn.clicked.connect(self.runBtnClicked)
         self.ui.allStopBtn.clicked.connect(self.stop)
+        self.self_check_result = None      # 开盘前自检：None 未做 / 'running' / 自检报告 dict
+        try:
+            self._init_self_check_button()
+        except Exception as e:
+            print(f"[UI] 自检按钮初始化失败: {e}")
         self.ui.LoginBtn.clicked.connect(self.AdminLogin)
         self.ui.label_29.hide()
         self.ui.UnloginBtn.clicked.connect(self.AdminUnlogin)
@@ -467,6 +473,10 @@ class MyWindow(QMainWindow):
             self.scan_start_time = data['start_time']
         if mtype == 'hardware_info':
             notification_manager.show_notification('设备初始化完成！')
+        if mtype == 'self_check_progress':
+            notification_manager.show_notification(str(data))
+        if mtype == 'self_check' and isinstance(data, dict):
+            self._on_self_check_result(data)
         if mtype == 'error':
             notification_manager.show_notification(str(data))
             try:
@@ -860,6 +870,11 @@ class MyWindow(QMainWindow):
 
 
     def runBtnClicked(self):
+        blocked = self._self_check_blocks_start()
+        if blocked:
+            notification_manager.show_notification(blocked)
+            print('[自检] 不允许开始检测：', blocked)
+            return
         print('检测开始')
         try:
             self.stopFlag = False
@@ -912,6 +927,115 @@ class MyWindow(QMainWindow):
         # self.tcp_client.send_message(msg)
         # self..send_message(msg)
         # self.myDatabase.addNewTrayToDB()
+
+    # ------------------------------------------------------------------ 开盘前一键自检
+    def _init_self_check_button(self):
+        """在工具栏“停止”后面加“自检”按钮，样式照抄“停止”（图标 60×60 + 下方 16pt 文字）。"""
+        from PyQt5.QtWidgets import QFrame, QPushButton, QLabel
+        from PyQt5.QtGui import QPixmap, QPainter, QPen, QColor
+        from PyQt5.QtCore import Qt, QSize, QPointF
+        ref_btn, ref_lab = self.ui.allStopBtn, self.ui.label_8
+        ref_frame = ref_btn.parentWidget()
+        bar = ref_frame.parentWidget().layout()
+        frame = QFrame(ref_frame.parentWidget())
+        frame.setObjectName('frame_selfCheck')
+        frame.setSizePolicy(ref_frame.sizePolicy())
+        frame.setFrameShape(ref_frame.frameShape())
+        frame.setFrameShadow(ref_frame.frameShadow())
+        grid = QGridLayout(frame)
+        ref_grid = ref_frame.layout()
+        grid.setContentsMargins(ref_grid.contentsMargins())
+        grid.setSpacing(ref_grid.spacing())
+        btn = QPushButton(frame)
+        btn.setObjectName('selfCheckBtn')
+        btn.setSizePolicy(ref_btn.sizePolicy())
+        btn.setStyleSheet(ref_btn.styleSheet())
+        btn.setToolTip('开盘前自检：拍四角和中心 5 个孔，检查相机出图、亮度、切边、托盘位置、曝光')
+        size = ref_btn.iconSize() if ref_btn.iconSize().width() > 0 else QSize(60, 60)
+        pm = QPixmap(size.width() * 2, size.height() * 2)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        w = pm.width()
+        pen = QPen(QColor(18, 150, 219), w * 0.07)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        p.setPen(pen)
+        p.drawEllipse(QPointF(w / 2, w / 2), w * 0.40, w * 0.40)
+        p.drawPolyline(QPointF(w * 0.30, w * 0.52), QPointF(w * 0.45, w * 0.66), QPointF(w * 0.71, w * 0.37))
+        p.end()
+        btn.setIcon(QIcon(pm))
+        btn.setIconSize(size)
+        lab = QLabel('自检', frame)
+        lab.setObjectName('label_selfCheck')
+        lab.setSizePolicy(ref_lab.sizePolicy())
+        lab.setStyleSheet(ref_lab.styleSheet())
+        grid.addWidget(btn, 0, 0, Qt.AlignHCenter | Qt.AlignVCenter)
+        grid.addWidget(lab, 1, 0, Qt.AlignHCenter | Qt.AlignBottom)
+        idx = bar.indexOf(ref_frame)
+        bar.insertWidget(idx + 1, frame, bar.stretch(idx))
+        btn.clicked.connect(self.selfCheckClicked)
+        self.ui.selfCheckBtn = btn
+        self.ui.label_selfCheck = lab
+
+    def selfCheckClicked(self):
+        if not self.ui.runBtn.isEnabled() and self.self_check_result != 'running':
+            notification_manager.show_notification('检测进行中，不能自检')
+            return
+        if self.self_check_result == 'running':
+            notification_manager.show_notification('自检进行中…')
+            return
+        self._self_check_prev = self.self_check_result
+        self.self_check_result = 'running'
+        self.ui.selfCheckBtn.setEnabled(False)
+        self.ui.runBtn.setEnabled(False)
+        notification_manager.show_notification('自检中：移动到第 1/5 个孔')
+        self.ui_debug_queue.put({'type': 'Control', 'func': 'SelfCheck'})
+
+    def _on_self_check_result(self, rep):
+        if rep.get('busy') or rep.get('aborted'):     # 正忙 / 人为停止：保留上一次结果
+            self.self_check_result = getattr(self, '_self_check_prev', None)
+        else:
+            self.self_check_result = rep
+        try:
+            self.ui.selfCheckBtn.setEnabled(True)
+            self.ui.runBtn.setEnabled(True)
+        except Exception:
+            pass
+        text = str(rep.get('text', ''))
+        level = rep.get('level')
+        if not (rep.get('busy') or rep.get('aborted')):
+            notification_manager.set_sticky('' if level == '通过' else text)
+        notification_manager.show_notification(text)
+        if rep.get('report_dir'):
+            print(f"[自检] 报告：{rep['report_dir']}")
+        from PyQt5.QtGui import QGuiApplication
+        headless = QGuiApplication.platformName() == 'offscreen'     # offscreen 插件里 QMessageBox.show 会崩（Qt 自身问题）
+        if level == '不通过' and not rep.get('busy') and not headless and os.environ.get('XXP_SELF_CHECK_DIALOG', '1') == '1':
+            try:
+                from PyQt5.QtWidgets import QMessageBox
+                lines = [f"{it['name']}：{it['detail']}" for it in rep.get('items', []) if it.get('level') != '通过']
+                box = QMessageBox(QMessageBox.Warning, '自检不通过', text.split('：')[0],
+                                  QMessageBox.Ok, self)
+                box.setInformativeText('\n'.join(lines[:8]) + (f"\n\n报告：{rep['report_dir']}" if rep.get('report_dir') else ''))
+                box.setModal(False)
+                box.show()
+                self._self_check_box = box
+            except Exception as e:
+                print(f"[UI] 自检结果弹窗失败: {e}")
+
+    def _self_check_blocks_start(self):
+        """返回不允许开始检测的原因；允许时返回 ''。
+        自检不通过 → 不允许，直到重新自检通过或预警；自检进行中 → 不允许；
+        没做过自检 → 默认允许（XXP_SELF_CHECK_REQUIRED=1 时要求先自检）。"""
+        r = getattr(self, 'self_check_result', None)
+        if r == 'running':
+            return '自检进行中，结束后再开始检测'
+        if isinstance(r, dict) and not r.get('ok', True):
+            return '上次自检不通过，请处理后重新自检：' + str(r.get('text', '')).split('：', 1)[-1]
+        if r is None and os.environ.get('XXP_SELF_CHECK_REQUIRED', '0') == '1':
+            return '请先点“自检”，自检通过或预警后才能开始检测'
+        return ''
 
     def stop(self):
 
