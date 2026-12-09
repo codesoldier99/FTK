@@ -33,6 +33,10 @@ def _pick_scene() -> Path:
 
 
 SCENE = _pick_scene()
+# 元件基本居中的整盘场景（6 月盘）。自检“正常”用例要求不切边；12-04 第 8/9 轮实拍本身就偏约 60 px、确实切边，
+# E 盘接上时 SCENE 会选到它，自检判“不通过”是对的。没有 6 月盘时退回 SCENE。
+_CENTERED = Path(r"D:/FTK/源数据/整盘三焦面原图/6月盘_原名6月份-后面两列之内ok")
+CENTERED_SCENE = _CENTERED if (_CENTERED / "pos1_surface1_焦面.jpg").exists() else SCENE
 WEIGHTS = ROOT / "deploy" / "weights" / "best.pt"
 
 

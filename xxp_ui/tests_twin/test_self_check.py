@@ -14,7 +14,7 @@ import time
 import numpy as np
 import pytest
 
-from conftest import ROOT, SCENE, mysql_up
+from conftest import CENTERED_SCENE, ROOT, SCENE, mysql_up
 
 from Algorithm import self_check as SC
 
@@ -85,7 +85,7 @@ def debug(tmp_path_factory):
     cfg = W.load_twin_config()
     cfg["time_scale"] = 1.0
     cfg["log_dir"] = str(tmp / "simlog")
-    cfg["scene"]["dir"] = str(SCENE)
+    cfg["scene"]["dir"] = str(CENTERED_SCENE)      # 元件居中的场景（见 conftest）
     cfg["focus_table"]["csv"] = str(tmp / "工装盘焦面2.csv")
     if W._WORLD is not None:
         W._WORLD.close()
@@ -143,7 +143,11 @@ def test_self_check_on_twin_normal(debug):
             if int(r["tid"]) > tid0 and r["hole"]]
     assert sorted({int(r["hole"]) for r in rows}) == list(SC.SELF_CHECK_HOLES)
     assert {r["surface"] for r in rows} == {"1"}                       # 上表面焦面高度
-    assert max(abs(float(r["dx_mm"])) + abs(float(r["dy_mm"])) for r in rows) < 1e-6
+    # 除中心孔的两次平台方向标定（X、Y 各 +0.03 mm）外，都拍在孔中心
+    cal = [r for r in rows if abs(float(r["dx_mm"])) + abs(float(r["dy_mm"])) > 1e-6]
+    assert sorted((r["hole"], round(float(r["dx_mm"]), 4), round(float(r["dy_mm"]), 4)) for r in cal) ==         [("66", 0.0, 0.03), ("66", 0.03, 0.0)]
+    names = _names(rep, SC.PASS) | _names(rep, SC.WARN)
+    assert "平台方向标定" in names and "焦前相机对中" in names and "焦后相机配准" in names
     assert debug["debug"].timestatus is True                            # 空闲预览已恢复
 
 

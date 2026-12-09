@@ -287,6 +287,10 @@ class Debug_UI(QtWidgets.QMainWindow):
                     self.stop_flag = True
                 if msg['func'] == 'SelfCheck':
                     self.start_self_check()
+                if msg['func'] in ('ScanComp', 'ScanCompUndo'):
+                    self.start_scan_comp(undo=msg['func'] == 'ScanCompUndo')
+                if msg['func'] == 'AlignLive':
+                    self.toggle_align_live()
                 if msg['func'] == 'Move':
                     button_num = int(msg['button_num'])
                     self.g.GCommand(f'pPOSX={ self.xy_pos[button_num][0]}')
@@ -448,6 +452,7 @@ class Debug_UI(QtWidgets.QMainWindow):
 
   # 底面对焦
     def botton_focus(self):
+        self._stop_align_live()
         #复位初始化
         self.xxp_pos=0
         self.camera_save_index=0
@@ -469,6 +474,16 @@ class Debug_UI(QtWidgets.QMainWindow):
         y_pos_start = self.doubleSpinBox_17.value()
         self.xy_pos = []
         self.xy_pos = getposxy(x_pos_start, y_pos_start)
+        # 拍摄位置补偿（2026-12-09，Algorithm/scan_comp.py）：每孔名义坐标 + 补偿（mm，不取整）。
+        # 没有补偿文件或 XXP_SCAN_COMP=0 时坐标与原来完全相同。
+        from Algorithm import scan_comp as _SCOMP
+        self._scan_comp = _SCOMP.load_comp(FTKPIC_ROOT)
+        if self._scan_comp:
+            self.xy_pos = _SCOMP.apply(self.xy_pos, self._scan_comp)
+            print(f"[补偿] 扫描叠加拍摄位置补偿（{self._scan_comp.get('time')}，{self._scan_comp.get('mode')}）")
+        self._scan_seq = getattr(self, '_scan_seq', 0) + 1
+        self._scan_id = f"{self.save_path_snakeScan}#{self._scan_seq}"   # 检测进程据此分盘建目录
+        self._cur_hole = 0
 
         self.thread_xy_scan1 = threading.Thread(target=self.xy_scan1_thread, args=(self.xy_pos,))
         self.thread_xy_scan1.start()
@@ -505,7 +520,9 @@ class Debug_UI(QtWidgets.QMainWindow):
                 self.g.GCommand(f'pPOSX={xy_pos[0][0]}')
                 self.g.GCommand('XQ  # MOVEX,1')
                 self.xy_status()
+            cmd_x, cmd_y = (xy_pos[0][0] if xy_pos else None), None
             for (i, pos) in enumerate(xy_pos):
+                self._cur_hole = i + 1
                 #     y_now = xy_pos[0][1]
                 if self.stop_flag:   # 主界面“停止”→ Control/Stop → stop_flag；在下一个孔开始前停下
                     print(f'收到停止指令，扫描在第 {i + 1} 孔前停止')
@@ -520,6 +537,11 @@ class Debug_UI(QtWidgets.QMainWindow):
                     index += 1
                     self.g.GCommand(f'pPOSY={y_now}')
                     self.g.GCommand('XQ  # MOVEY,2')
+                    cmd_y = y_now
+                    if cmd_x is not None and abs(pos[0] - cmd_x) > 1e-6:      # 有补偿时行首孔的 X 与上一孔不同
+                        self.g.GCommand(f'pPOSX={pos[0]}')
+                        self.g.GCommand('XQ  # MOVEX,1')
+                    cmd_x = pos[0]
 
                     self.get_image_flag_temp = 0
 
@@ -550,6 +572,11 @@ class Debug_UI(QtWidgets.QMainWindow):
                     index += 1
                     self.g.GCommand(f'pPOSX={x}')
                     self.g.GCommand('XQ  # MOVEX,1')
+                    cmd_x = x
+                    if cmd_y is not None and abs(pos[1] - cmd_y) > 1e-6:      # 有补偿时同一行各孔的 Y 不同
+                        self.g.GCommand(f'pPOSY={pos[1]}')
+                        self.g.GCommand('XQ  # MOVEY,2')
+                        cmd_y = pos[1]
                     # self.stagestatus_x()
 
 
@@ -647,10 +674,14 @@ class Debug_UI(QtWidgets.QMainWindow):
                 self.debug_ui_queue.put({'type': 'self_check_progress', 'data': '自检中：移动到第 1/5 个孔'})
             H1, H3 = load_homography_matrices()
             Hs = [H1, np.eye(3), H3]
-            xy = getposxy(x_start, y_start)
+            from Algorithm import scan_comp as SCOMP
+            comp = SCOMP.load_comp(FTKPIC_ROOT)
+            xy = SCOMP.apply(getposxy(x_start, y_start), comp)       # 与扫描相同的坐标（含拍摄位置补偿）
             df = pd.read_csv(FOCUS_TABLE_CSV, header=None)
             z_upper = df.iloc[:, 1].tolist()
             records = {}
+            extra = []
+            align_frames = []
             os.makedirs(out_dir, exist_ok=True)
             for k, hole in enumerate(SC.SELF_CHECK_HOLES):
                 if self.stop_flag:
@@ -669,10 +700,27 @@ class Debug_UI(QtWidgets.QMainWindow):
                     im = cv2.flip(f, 1) if sn == SC.CAM_FRONT else f
                     cv2.imencode('.jpg', im)[1].tofile(os.path.join(out_dir, f'pos{hole}_{SC.SERIAL_CN.get(sn, sn)}.jpg'))
                 records[hole] = SC.measure_hole({s: frames.get(s) for s in (SC.CAM_BACK, SC.CAM_FRONT, SC.CAM_FOCU)}, Hs)
+                align_frames.append(self._align_grays(frames))
+                if hole == SC.SELF_CHECK_HOLES[len(SC.SELF_CHECK_HOLES) // 2]:      # 中心孔：平台方向标定
+                    extra.append(self._self_check_calibrate(xy[i], frames.get(SC.CAM_FOCU)))
                 if self.debug_ui_queue and k + 1 < len(SC.SELF_CHECK_HOLES):
                     self.debug_ui_queue.put({'type': 'self_check_progress',
                                              'data': f'自检中：已拍 {k + 1}/{len(SC.SELF_CHECK_HOLES)} 个孔'})
             report = SC.evaluate(records, self._read_exposures(), Hs)
+            try:                                   # 三相机对中 / 配准是否还有效（Algorithm/camera_align.py），只预警
+                from Algorithm import camera_align as CA
+                extra.extend(CA.verdict(CA.measure([f for f in align_frames if f.get('焦面') is not None], Hs)))
+            except Exception as e:
+                extra.append({'level': '预警', 'name': '三相机对中', 'detail': f'测量出错：{e}'})
+            if comp:
+                extra.append({'level': '通过', 'name': '拍摄位置补偿',
+                              'detail': f"已启用（{comp.get('time', '')} 生成，{comp.get('mode', '')}，目标 {comp.get('target_name', '')}）"})
+            else:
+                extra.append({'level': '通过', 'name': '拍摄位置补偿', 'detail': '未启用（扫一整盘后可点“补偿”生成）'})
+            report['items'] = report['items'] + extra
+            if report['level'] == '通过' and any(it['level'] == '预警' for it in extra):
+                warn = [f"{it['name']}：{it['detail']}" for it in extra if it['level'] == '预警']
+                report.update(level='预警', text='自检预警，可以开始检测：' + '；'.join(warn))
             report['report_dir'] = SC.save_report(out_dir, report, records)
         except Exception as e:
             import traceback
@@ -690,6 +738,169 @@ class Debug_UI(QtWidgets.QMainWindow):
         if self.debug_ui_queue:
             self.debug_ui_queue.put({'type': 'self_check', 'data': report})
         return report
+
+    def _self_check_calibrate(self, pos_xy, base_focus):
+        """平台方向标定：X、Y 各走 +δ 拍焦面图，用整幅图相位相关测画面平移 → J（px/mm）。结果存 FTKPIC_ROOT/calib。"""
+        from Algorithm import self_check as SC
+        from Algorithm import scan_comp as SCOMP
+        name = '平台方向标定'
+        if base_focus is None:
+            return {'level': '预警', 'name': name, 'detail': '中心孔焦面相机没有出图，本次未标定'}
+        d = SCOMP.CAL_STEP_MM
+        x0, y0 = pos_xy
+        got = []
+        try:
+            for dx, dy in ((d, 0.0), (0.0, d)):
+                self.g.GCommand(f'pPOSX={round(x0 + dx, 4)}')
+                self.g.GCommand('XQ  # MOVEX,1')
+                self.g.GCommand(f'pPOSY={round(y0 + dy, 4)}')
+                self.g.GCommand('XQ  # MOVEY,2')
+                self.xy_status()
+                f = self._self_check_grab().get(SC.CAM_FOCU)
+                if f is None:
+                    return {'level': '预警', 'name': name, 'detail': '移动后焦面相机没有出图，本次未标定'}
+                sx, sy, resp = SCOMP.image_shift(base_focus, f)
+                if resp < 0.1:
+                    return {'level': '预警', 'name': name, 'detail': f'画面相关性太低（{resp:.2f}），本次未标定'}
+                got.append((sx, sy))
+        finally:
+            self.g.GCommand(f'pPOSX={x0}')
+            self.g.GCommand('XQ  # MOVEX,1')
+            self.g.GCommand(f'pPOSY={y0}')
+            self.g.GCommand('XQ  # MOVEY,2')
+            self.xy_status()
+        J, msg = SCOMP.jacobian_from_moves((0.0, 0.0), got[0], got[1], d, d)
+        if J is None:
+            return {'level': '预警', 'name': name, 'detail': f'标定失败：{msg}（不影响检测）'}
+        SCOMP.save_jacobian(FTKPIC_ROOT, J, {'step_mm': d, 'method': 'phase_correlation'})
+        return {'level': '通过', 'name': name, 'detail': msg}
+
+    # ------------------------------------------------------------------ 三相机对中（实时）
+    @staticmethod
+    def _align_grays(frames):
+        from Algorithm import self_check as SC
+        g = lambda s: SC.to_gray(frames[s]) if frames.get(s) is not None else None
+        fr = g(SC.CAM_FRONT)
+        return {'焦后': g(SC.CAM_BACK), '焦面': g(SC.CAM_FOCU), '焦前': cv2.flip(fr, 1) if fr is not None else None}
+
+    def toggle_align_live(self):
+        """主界面“对中”按钮 → Control/AlignLive：开 / 关实时对中。调相机转接口时看着数字往 0 走。"""
+        t = getattr(self, 'thread_align', None)
+        if t is not None and t.is_alive():
+            self._stop_align_live(wait=False)
+            return
+        busy = [getattr(self, n, None) for n in ('thread_xy_scan1', 'thread_self_check')]
+        if any(b is not None and b.is_alive() for b in busy):
+            if self.debug_ui_queue:
+                self.debug_ui_queue.put({'type': 'align', 'data': {'running': False, 'text': '正在扫描或自检，稍后再试'}})
+            return
+        self._align_stop = False
+        self.thread_align = threading.Thread(target=self.align_live_thread,
+                                             args=(self.doubleSpinBox_16.value(), self.doubleSpinBox_17.value()),
+                                             daemon=True)
+        self.thread_align.start()
+
+    def _stop_align_live(self, wait=True):
+        self._align_stop = True
+        t = getattr(self, 'thread_align', None)
+        if wait and t is not None and t.is_alive() and t is not threading.current_thread():
+            t.join(timeout=5)
+
+    def align_live_thread(self, x_start, y_start, hole=66, window=5, max_s=1800):
+        """移到中心孔，反复拍三相机，滑动 window 帧取中位，报视场中心偏差和相对配准标定的移动。"""
+        from collections import deque
+        from Algorithm import camera_align as CA
+        from Algorithm import scan_comp as SCOMP
+        from Algorithm.Regis_Fusion.homography_loader import load_homography_matrices
+        prev_timestatus = self.timestatus
+        self.timestatus = False
+        self.stop_flag = False
+        self.camera_save = 0
+        put = (lambda d: self.debug_ui_queue.put({'type': 'align', 'data': d})) if self.debug_ui_queue else (lambda d: None)
+        last = {'running': False, 'text': '对中检查已停止'}
+        try:
+            H1, H3 = load_homography_matrices()
+            Hs = [H1, np.eye(3), H3]
+            xy = SCOMP.apply(getposxy(x_start, y_start), SCOMP.load_comp(FTKPIC_ROOT))
+            z_upper = pd.read_csv(FOCUS_TABLE_CSV, header=None).iloc[:, 1].tolist()
+            i = hole - 1
+            put({'running': True, 'text': f'对中：移动到第 {hole} 孔…'})
+            self.g.GCommand(f'pPOSX={xy[i][0]}')
+            self.g.GCommand(f'pPOSY={xy[i][1]}')
+            self.g.GCommand('XQ  # MOVEX,1')
+            self.xy_status()
+            self.g.GCommand('XQ  # MOVEY,2')
+            self.xy_status()
+            self.move_z_up(z_upper[i])
+            self.z_status()
+            buf = deque(maxlen=window)
+            t0 = time.time()
+            n = 0
+            while not (self._align_stop or self.stop_flag) and time.time() - t0 < max_s:
+                fr = self._align_grays(self._self_check_grab())
+                if fr.get('焦面') is None:
+                    put({'running': True, 'text': '对中：焦面相机没有出图'})
+                    time.sleep(0.5)
+                    continue
+                buf.append(fr)
+                m = CA.measure(list(buf), Hs)
+                n += 1
+                last = {'running': True, 'text': CA.live_text(m), 'm': m, 'n': n}
+                put(last)
+                time.sleep(0.2)
+            last = dict(last, running=False, text='对中检查已停止。' + last.get('text', '')
+                        + '（相机位置调过后要重新做配准标定，再点“自检”确认）')
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            last = {'running': False, 'text': f'对中检查出错：{e}'}
+        finally:
+            self.status = None
+            self.timestatus = prev_timestatus
+        print('[对中]', last['text'])
+        put(last)
+        return last
+
+    # ------------------------------------------------------------------ 拍摄位置补偿
+    def start_scan_comp(self, undo=False):
+        """主界面“补偿”按钮 → Control/ScanComp：用最近一整盘的相机质量记录 + 平台方向标定生成每孔补偿。"""
+        t = getattr(self, 'thread_xy_scan1', None)
+        sc = getattr(self, 'thread_self_check', None)
+        if (t is not None and t.is_alive()) or (sc is not None and sc.is_alive()):
+            reply = {'ok': False, 'text': '正在扫描或自检，稍后再试'}
+        else:
+            reply = self._scan_comp_undo() if undo else self._scan_comp_build()
+        print('[补偿]', reply['text'])
+        if self.debug_ui_queue:
+            self.debug_ui_queue.put({'type': 'scan_comp', 'data': reply})
+        return reply
+
+    def _scan_comp_build(self):
+        from Algorithm import scan_comp as SCOMP
+        from Algorithm.Regis_Fusion.homography_loader import load_homography_matrices
+        try:
+            J = SCOMP.load_jacobian(FTKPIC_ROOT)
+            if J is None:
+                return {'ok': False, 'text': '还没有平台方向标定：请先放一盘料点“自检”（自检会自动标定），再点“补偿”'}
+            res_root = os.environ.get('XXP_RESULT_ROOT', r'E:\ftkpic\results')
+            csv_path = SCOMP.find_latest_tray_csv(res_root)
+            if not csv_path:
+                return {'ok': False, 'text': f'没有找到完整一盘的相机质量记录（{res_root}）：请先扫一整盘，再点“补偿”'}
+            H1, H3 = load_homography_matrices()
+            comp = SCOMP.build(SCOMP.read_qc_csv(csv_path), J, getposxy(0.0, 0.0), [H1, np.eye(3), H3])
+            path = SCOMP.save_comp(FTKPIC_ROOT, comp, source=csv_path)
+            return {'ok': True, 'text': SCOMP.summary_text(comp), 'path': path, 'source': csv_path}
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            return {'ok': False, 'text': f'生成补偿失败：{e}'}
+
+    def _scan_comp_undo(self):
+        from Algorithm import scan_comp as SCOMP
+        try:
+            return {'ok': True, 'undo': True, 'text': SCOMP.undo_comp(FTKPIC_ROOT)}
+        except Exception as e:
+            return {'ok': False, 'undo': True, 'text': f'撤销补偿失败：{e}'}
 
     def _shoot_and_wait(self, timeout=1.5):
         """触发三相机，并等这一面的三帧都被处理、作为一组发出后再返回。
@@ -1452,6 +1663,11 @@ class Debug_UI(QtWidgets.QMainWindow):
                         result_pic_path = rf"{self.save_path_snakeScan}\检测结果\{self.pos_x},{self.pos_y}.jpg"
                         self.image_data['result_pic_path'] = result_pic_path
                         self.image_data['pos'] = self.xxp_pos
+                        self.image_data['scan_id'] = getattr(self, '_scan_id', None)
+                        _comp = getattr(self, '_scan_comp', None)
+                        if _comp:
+                            from Algorithm import scan_comp as _SCOMP
+                            self.image_data['scan_comp_mm'] = _SCOMP.offset_for(_comp, getattr(self, '_cur_hole', 0))
                         self.debug_image_queue.put(self.image_data)
                         self.image_data = {}
                     if self.xxp_pos>=144:

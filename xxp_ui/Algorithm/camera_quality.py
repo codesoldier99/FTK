@@ -230,7 +230,8 @@ def fov_alignment(Hs, shape=(2048, 2048)):
 CSV_KEYS = (["pos", "结论", "说明", "off_x", "off_y", "R", "flat_ok", "flat_phi"]
             + [f"{k}_{c}" for k in ("margin", "cut_frac", "sat", "p99") for c in CAMS]
             + [f"spots_{c}" for c in CAMS] + ["covis_back", "covis_front", "n_spots"]
-            + [f"{k}_{c}" for k in ("sharp", "best") for c in CAMS] + ["z_med", "error"])
+            + [f"{k}_{c}" for k in ("sharp", "best") for c in CAMS] + ["z_med", "error"]
+            + ["comp_dx_mm", "comp_dy_mm"])     # 扫描时叠加的拍摄位置补偿（mm），见 Algorithm/scan_comp.py
 
 
 def summarize(records, Hs=None, image_shape=(2048, 2048), title="三相机采图质量汇总"):

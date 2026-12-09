@@ -1252,16 +1252,14 @@ class ImageProcessor:
             _result_root,
             self.run_timestamp
         )
-        self.fusion_result_dir = os.path.join(
-            self.run_result_dir,
-            "融合结果"
-        )
-        self.result_dir = os.path.join(
-            self.run_result_dir,
-            "检测结果"
-        )
-        os.makedirs(self.fusion_result_dir, exist_ok=True)
-        os.makedirs(self.result_dir, exist_ok=True)
+        # 每盘一个子目录（2026-12-09）：原来整次运行共用一个目录，图名只按孔号，连续扫几盘时后一盘覆盖前一盘的图，
+        # 数据库里各盘的图片路径也都指向最后一盘。现在收到每一盘的第一组图时建 <运行目录>/tray<盘号>_<时分秒>/。
+        self.tray_result_dir = self.run_result_dir
+        self.fusion_result_dir = os.path.join(self.tray_result_dir, "融合结果")
+        self.result_dir = os.path.join(self.tray_result_dir, "检测结果")
+        self._tray_open = False
+        self._scan_id = None
+        os.makedirs(self.run_result_dir, exist_ok=True)
         self._init_camera_qc()
         self.getInfoFromDebug_thread = threading.Thread(target=self.getInfoFromDebug)
         self.getInfoFromDebug_thread.start()
@@ -1273,7 +1271,7 @@ class ImageProcessor:
     #   XXP_CAMERA_QC=0        关闭
     #   XXP_CAMERA_QC_SPOTS=1  另外统计点状亮点（默认关；生产图上三台相机几乎没有共视点，测不出焦面，只作参考）
     #   XXP_FOV_CUT_NG=<px>    焦面相机切边深度超过 <px> 时该面判 NG（默认 0 = 不判）
-    # 结果：<运行目录>/相机质量/<托盘>_<时间>/逐位置.csv、汇总.md、汇总.json
+    # 结果：<运行目录>/tray<盘号>_<时分秒>/相机质量/逐位置.csv、汇总.md、汇总.json
     # ------------------------------------------------------------------
     def _init_camera_qc(self):
         self.camera_qc = None
@@ -1283,20 +1281,49 @@ class ImageProcessor:
         try:
             # 不能用 ThreadPoolExecutor：工厂 main.py 的检测进程构造完 ImageProcessor 主函数就返回，解释器进入
             # shutdown 状态，此后 executor.submit 一律抛 "cannot schedule new futures after interpreter shutdown"。
-            self._camera_qc_pool = _SerialWorker("camera_qc")
-            self._new_camera_qc()
+            self._camera_qc_pool = _SerialWorker("camera_qc")   # 每盘的记录在 _begin_tray 里新建
         except Exception as e:
             log_ts(f"[相机质量] 初始化失败，已关闭: {e}")
             self.camera_qc = None
 
     def _new_camera_qc(self):
-        tray = self.Tray_id if getattr(self, "Tray_id", None) is not None else "tray"
-        sub = f"{tray}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
         H1, H3 = load_homography_matrices()
-        self.camera_qc = _CQ.CameraQualityMonitor(os.path.join(self.run_result_dir, "相机质量", sub),
+        self.camera_qc = _CQ.CameraQualityMonitor(os.path.join(self.tray_result_dir, "相机质量"),
                                                   Hs=[H1, np.eye(3), H3])
 
-    def _camera_qc_surface1(self, pos, img_back, img_focus, img_front_flipped, geom):
+    def _begin_tray(self, scan_id=None):
+        """新的一盘：建本盘结果目录和相机质量记录。上一盘没扫完（中途停止）时按新一盘从第 1 孔重新编号。"""
+        if self._tray_open:
+            if self.final_sample_position or self.scan_part_counter:
+                log_ts(f"[样本流程] 上一盘只处理到第 {self.final_sample_position} 片就开始了新的一盘，新盘从第 1 片重新编号")
+            if self.camera_qc is not None:
+                self._camera_qc_finish_tray()
+            self.final_sample_position = 0
+            self.scan_part_counter = 0
+            self.pending_sample_data = {}
+            self.current_sample_total_start = None
+        stamp = datetime.now().strftime("%H%M%S")
+        name = f"tray{self.Tray_id}_{stamp}" if self.Tray_id is not None else f"scan_{stamp}"
+        self.tray_result_dir = os.path.join(self.run_result_dir, name)
+        self.fusion_result_dir = os.path.join(self.tray_result_dir, "融合结果")
+        self.result_dir = os.path.join(self.tray_result_dir, "检测结果")
+        os.makedirs(self.fusion_result_dir, exist_ok=True)
+        os.makedirs(self.result_dir, exist_ok=True)
+        _n = 2 * len(os.path.join(self.result_dir, "pos144_surface1_detect.jpg")) + 1
+        if _n > 255:     # 数据库 sample.pic_path 是 varchar(255)，存“上表面图*下表面图”，超长时整条样本写不进库
+            log_ts(f"[样本流程][警告] 结果目录太长：图片路径约 {_n} 字符，超过数据库 pic_path 上限 255，"
+                   f"样本会写库失败。请把 XXP_RESULT_ROOT 设短（当前 {self.run_result_dir}）")
+        self._scan_id = scan_id
+        self._tray_open = True
+        log_ts(f"[样本流程] 新的一盘，结果目录 {self.tray_result_dir}")
+        if self._camera_qc_pool is not None:
+            try:
+                self._new_camera_qc()
+            except Exception as e:
+                log_ts(f"[相机质量] 新建本盘记录失败: {e}")
+                self.camera_qc = None
+
+    def _camera_qc_surface1(self, pos, img_back, img_focus, img_front_flipped, geom, comp=None):
         """上表面：同步算出切边（用于标注和判定），其余测量放到后台线程。返回同步结果 dict。"""
         if self.camera_qc is None:
             return None
@@ -1321,6 +1348,8 @@ class ImageProcessor:
                     gb, gf, gr = gray(img_back), gray(img_focus), gray(img_front_flipped)
                     grays = [_RF.warp_image(gb, H1, gf.shape), gf, _RF.warp_image(gr, H3, gf.shape)]
                     rec = _CQ.analyze_position(grays, Hs, shapes, geom=geom, spots=spots)
+                    if comp:      # 本孔扫描时叠加的拍摄位置补偿（mm），生成下一版补偿时要用
+                        rec.update(comp_dx_mm=comp[0], comp_dy_mm=comp[1])
                     warn = monitor.add(pos, rec)
                     if warn:
                         log_ts(f"[相机质量] {warn}")
@@ -1349,11 +1378,7 @@ class ImageProcessor:
                 log_ts(f"[相机质量] 汇总失败: {e}")
 
         self._camera_qc_pool.submit(_fin)   # 排在本盘所有位置之后执行
-        try:
-            self._new_camera_qc()
-        except Exception as e:
-            log_ts(f"[相机质量] 新建下一盘记录失败: {e}")
-            self.camera_qc = None
+        self.camera_qc = None                # 下一盘的记录在收到它的第一组图时新建（目录按新盘号命名）
 
     def load_defect_model(self, model_key="old"):
         import traceback
@@ -1771,6 +1796,9 @@ class ImageProcessor:
                 data = self.debug_image_queue.get(timeout=2)
                 if not data:
                     continue
+                _sid = data.get('scan_id') if isinstance(data, dict) else None
+                if not self._tray_open or (_sid is not None and _sid != self._scan_id):
+                    self._begin_tray(_sid)
 
                 surface_total_start = time.perf_counter()
                 surface_timings = []
@@ -1879,7 +1907,8 @@ class ImageProcessor:
                 surface_qc = None
                 if part_number == 1:
                     _geom = _RF.LAST_FUSION_GEOM if fused_image is not None else None
-                    surface_qc = self._camera_qc_surface1(pos_for_filename, img_back, img_focus, flip_img_front, _geom)
+                    surface_qc = self._camera_qc_surface1(pos_for_filename, img_back, img_focus, flip_img_front, _geom,
+                                                          comp=data.get('scan_comp_mm'))
 
                 defections = []
                 res = 1
@@ -2056,6 +2085,7 @@ class ImageProcessor:
                         if self.final_sample_position >= 144:
                             self._camera_qc_finish_tray()
                             self.final_sample_position = 0
+                            self._tray_open = False
                             self.image_ui_queue.put({'type': 'info', 'data': 'finish'})
                             log_ts("[样本流程] 所有样本处理完成")
                             # print_performance_stats()

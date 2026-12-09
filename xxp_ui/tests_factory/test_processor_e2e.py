@@ -52,6 +52,8 @@ def _make_processor(tmp_path, monkeypatch, **env):
         IPU.threading.Thread = _ORIG_THREAD
     assert P.model_loaded, "模型未加载"
     _ORIG_THREAD(target=P.getInfoFromDebug, daemon=True).start()
+    if P._camera_qc_pool is not None:                 # _SerialWorker 的线程也在构造时创建，同样要手动启动
+        _ORIG_THREAD(target=P._camera_qc_pool._run, daemon=True).start()
     return P, qs
 
 

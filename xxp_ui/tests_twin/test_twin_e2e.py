@@ -62,13 +62,14 @@ def twin_run(tmp_path_factory):
         pytest.skip("没有 .venv_twin（Python 3.12）")
     tmp = tmp_path_factory.mktemp("twin_e2e")
     # 结果目录要短：工厂表 sample.pic_path 是 varchar(255)，存“上表面结果图路径*下表面结果图路径”。
-    # 工厂默认 E:\ftkpic\results\… 两段合计约 133 字符；pytest 临时目录太长会超限（MySQL 1406）。
+    # 工厂默认 E:\ftkpic\results\<运行>\tray<盘号>_<时分秒>\… 两段合计约 167 字符；本仓库路径本身就长，
+    # 结果根目录用最短的 …\e2e\<时分秒>\r（约 251 字符），否则超限（MySQL 1406），样本写不进库。
     res_root = ROOT / "sil_data" / "e2e" / time.strftime("%H%M%S")
     last = _q("SELECT COALESCE(MAX(Tray_id),0) AS m FROM tray")[0]["m"]
     env = dict(os.environ)
     env.update({
         "XXP_TWIN_AUTORUN": "1", "XXP_TWIN_TIME_SCALE": "1.0", "QT_QPA_PLATFORM": "offscreen",
-        "XXP_RESULT_ROOT": str(res_root / "results"), "XXP_FTKPIC_ROOT": str(res_root / "ftkpic"),
+        "XXP_RESULT_ROOT": str(res_root / "r"), "XXP_FTKPIC_ROOT": str(res_root / "ftkpic"),
         "XXP_TWIN_LOG_DIR": str(tmp / "simlog"), "XXP_TWIN_SCENE": str(SCENE),
         "PYTHONPYCACHEPREFIX": str(ROOT / "sil_data" / "twin" / "pycache"), "PYTHONIOENCODING": "utf-8",
         "XXP_MODEL_KEY": "old", "XXP_MODEL_PATH": str(WEIGHTS),
@@ -94,7 +95,7 @@ def twin_run(tmp_path_factory):
     out = (tmp / "twin_stdout.log").read_text(encoding="utf-8", errors="replace")
     assert done, f"40 分钟内没有跑完一盘（进程退出码 {proc.returncode}）。日志末尾：\n{out[-4000:]}"
     assert "[未捕获异常" not in out, "孪生运行中有未捕获异常（见 twin_stdout.log）"
-    return {"tray": tray, "tmp": tmp, "results": res_root / "results", "elapsed": time.time() - t0, "log": out}
+    return {"tray": tray, "tmp": tmp, "results": res_root / "r", "elapsed": time.time() - t0, "log": out}
 
 
 def test_mysql_tray_samples_and_defects(twin_run):

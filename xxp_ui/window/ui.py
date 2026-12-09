@@ -166,6 +166,8 @@ class MyWindow(QMainWindow):
         self.self_check_result = None      # 开盘前自检：None 未做 / 'running' / 自检报告 dict
         try:
             self._init_self_check_button()
+            self._init_scan_comp_button()
+            self._init_align_button()
         except Exception as e:
             print(f"[UI] 自检按钮初始化失败: {e}")
         self.ui.LoginBtn.clicked.connect(self.AdminLogin)
@@ -477,6 +479,10 @@ class MyWindow(QMainWindow):
             notification_manager.show_notification(str(data))
         if mtype == 'self_check' and isinstance(data, dict):
             self._on_self_check_result(data)
+        if mtype == 'scan_comp' and isinstance(data, dict):
+            self._on_scan_comp_result(data)
+        if mtype == 'align' and isinstance(data, dict):
+            self._on_align(data)
         if mtype == 'error':
             notification_manager.show_notification(str(data))
             try:
@@ -929,16 +935,16 @@ class MyWindow(QMainWindow):
         # self.myDatabase.addNewTrayToDB()
 
     # ------------------------------------------------------------------ 开盘前一键自检
-    def _init_self_check_button(self):
-        """在工具栏“停止”后面加“自检”按钮，样式照抄“停止”（图标 60×60 + 下方 16pt 文字）。"""
+    def _add_toolbar_button(self, after_frame, key, text, tooltip, draw):
+        """在工具栏 after_frame 后面加一个按钮，样式照抄“停止”（图标 60×60 + 下方 16pt 文字）。draw(painter, w) 画图标。"""
         from PyQt5.QtWidgets import QFrame, QPushButton, QLabel
         from PyQt5.QtGui import QPixmap, QPainter, QPen, QColor
-        from PyQt5.QtCore import Qt, QSize, QPointF
+        from PyQt5.QtCore import Qt, QSize
         ref_btn, ref_lab = self.ui.allStopBtn, self.ui.label_8
         ref_frame = ref_btn.parentWidget()
         bar = ref_frame.parentWidget().layout()
         frame = QFrame(ref_frame.parentWidget())
-        frame.setObjectName('frame_selfCheck')
+        frame.setObjectName('frame_' + key)
         frame.setSizePolicy(ref_frame.sizePolicy())
         frame.setFrameShape(ref_frame.frameShape())
         frame.setFrameShadow(ref_frame.frameShadow())
@@ -947,10 +953,10 @@ class MyWindow(QMainWindow):
         grid.setContentsMargins(ref_grid.contentsMargins())
         grid.setSpacing(ref_grid.spacing())
         btn = QPushButton(frame)
-        btn.setObjectName('selfCheckBtn')
+        btn.setObjectName(key + 'Btn')
         btn.setSizePolicy(ref_btn.sizePolicy())
         btn.setStyleSheet(ref_btn.styleSheet())
-        btn.setToolTip('开盘前自检：拍四角和中心 5 个孔，检查相机出图、亮度、切边、托盘位置、曝光')
+        btn.setToolTip(tooltip)
         size = ref_btn.iconSize() if ref_btn.iconSize().width() > 0 else QSize(60, 60)
         pm = QPixmap(size.width() * 2, size.height() * 2)
         pm.fill(Qt.transparent)
@@ -961,19 +967,123 @@ class MyWindow(QMainWindow):
         pen.setCapStyle(Qt.RoundCap)
         pen.setJoinStyle(Qt.RoundJoin)
         p.setPen(pen)
-        p.drawEllipse(QPointF(w / 2, w / 2), w * 0.40, w * 0.40)
-        p.drawPolyline(QPointF(w * 0.30, w * 0.52), QPointF(w * 0.45, w * 0.66), QPointF(w * 0.71, w * 0.37))
+        draw(p, w)
         p.end()
         btn.setIcon(QIcon(pm))
         btn.setIconSize(size)
-        lab = QLabel('自检', frame)
-        lab.setObjectName('label_selfCheck')
+        lab = QLabel(text, frame)
+        lab.setObjectName('label_' + key)
         lab.setSizePolicy(ref_lab.sizePolicy())
         lab.setStyleSheet(ref_lab.styleSheet())
         grid.addWidget(btn, 0, 0, Qt.AlignHCenter | Qt.AlignVCenter)
         grid.addWidget(lab, 1, 0, Qt.AlignHCenter | Qt.AlignBottom)
-        idx = bar.indexOf(ref_frame)
+        idx = bar.indexOf(after_frame)
         bar.insertWidget(idx + 1, frame, bar.stretch(idx))
+        return frame, btn, lab
+
+    def _init_scan_comp_button(self):
+        """“自检”后面加“补偿”按钮：用最近一整盘的相机质量记录生成每孔拍摄位置补偿（Algorithm/scan_comp.py）。"""
+        from PyQt5.QtCore import QPointF
+
+        def draw(p, w):
+            p.drawEllipse(QPointF(w / 2, w / 2), w * 0.30, w * 0.30)
+            for a, b in (((0.50, 0.08), (0.50, 0.30)), ((0.50, 0.70), (0.50, 0.92)),
+                         ((0.08, 0.50), (0.30, 0.50)), ((0.70, 0.50), (0.92, 0.50))):
+                p.drawLine(QPointF(w * a[0], w * a[1]), QPointF(w * b[0], w * b[1]))
+            p.drawPoint(QPointF(w / 2, w / 2))
+
+        frame, btn, lab = self._add_toolbar_button(
+            self.ui.selfCheckBtn.parentWidget(), 'scanComp', '补偿',
+            '拍摄位置补偿：用最近一整盘的相机质量记录和自检时的平台方向标定，生成每个孔的拍摄位置修正，减少切边', draw)
+        btn.clicked.connect(self.scanCompClicked)
+        self.ui.scanCompBtn = btn
+        self.ui.label_scanComp = lab
+
+    def _init_align_button(self):
+        """“补偿”后面加“对中”按钮：实时显示焦后 / 焦前相机视场中心相对焦面相机的偏差（Algorithm/camera_align.py）。"""
+        from PyQt5.QtCore import QPointF
+
+        def draw(p, w):
+            for k in (0.18, 0.34):
+                p.drawEllipse(QPointF(w / 2, w / 2), w * k, w * k)
+            p.drawLine(QPointF(w * 0.06, w / 2), QPointF(w * 0.94, w / 2))
+            p.drawLine(QPointF(w / 2, w * 0.06), QPointF(w / 2, w * 0.94))
+
+        frame, btn, lab = self._add_toolbar_button(
+            self.ui.scanCompBtn.parentWidget(), 'align', '对中',
+            '三相机对中：停在中心孔连续拍照，实时显示焦后 / 焦前相机视场中心偏焦面多少 px。调相机转接口时用，再点一次停止', draw)
+        btn.clicked.connect(self.alignClicked)
+        self.ui.alignBtn = btn
+        self.ui.label_align = lab
+        self.align_running = False
+
+    def alignClicked(self):
+        if not self.align_running and not self.ui.runBtn.isEnabled():
+            notification_manager.show_notification('检测或自检进行中，不能做对中检查')
+            return
+        self.ui_debug_queue.put({'type': 'Control', 'func': 'AlignLive'})
+        if not self.align_running:
+            notification_manager.show_notification('对中检查启动中…')
+
+    def _on_align(self, d):
+        running = bool(d.get('running'))
+        if running != getattr(self, 'align_running', False):
+            self.align_running = running
+            try:
+                self.ui.label_align.setText('停止对中' if running else '对中')
+                self.ui.runBtn.setEnabled(not running)
+                self.ui.selfCheckBtn.setEnabled(not running)
+                self.ui.scanCompBtn.setEnabled(not running)
+            except Exception:
+                pass
+            if running:
+                self.self_check_result = None      # 要调相机了：之前的自检结论作废
+        notification_manager.show_notification(str(d.get('text', '')))
+
+    def scanCompClicked(self):
+        if not self.ui.runBtn.isEnabled():
+            notification_manager.show_notification('检测或自检进行中，不能生成补偿')
+            return
+        self.ui.scanCompBtn.setEnabled(False)
+        notification_manager.show_notification('正在生成拍摄位置补偿…')
+        self.ui_debug_queue.put({'type': 'Control', 'func': 'ScanComp'})
+
+    def _on_scan_comp_result(self, rep):
+        try:
+            self.ui.scanCompBtn.setEnabled(True)
+        except Exception:
+            pass
+        text = str(rep.get('text', ''))
+        notification_manager.show_notification(text)
+        if rep.get('ok') and not rep.get('undo'):
+            self.self_check_result = None        # 拍摄位置变了，之前的自检结论不再代表现状
+        from PyQt5.QtGui import QGuiApplication
+        if QGuiApplication.platformName() == 'offscreen' or os.environ.get('XXP_SELF_CHECK_DIALOG', '1') != '1':
+            return
+        try:
+            from PyQt5.QtWidgets import QMessageBox
+            box = QMessageBox(QMessageBox.Information if rep.get('ok') else QMessageBox.Warning, '拍摄位置补偿',
+                              text, QMessageBox.Ok, self)
+            if rep.get('ok') and not rep.get('undo'):
+                undo = box.addButton('撤销本次补偿', QMessageBox.RejectRole)
+                undo.clicked.connect(lambda: self.ui_debug_queue.put({'type': 'Control', 'func': 'ScanCompUndo'}))
+            box.setModal(False)
+            box.show()
+            self._scan_comp_box = box
+        except Exception as e:
+            print(f"[UI] 补偿结果弹窗失败: {e}")
+
+    def _init_self_check_button(self):
+        """在工具栏“停止”后面加“自检”按钮。"""
+        from PyQt5.QtCore import QPointF
+
+        def draw(p, w):
+            p.drawEllipse(QPointF(w / 2, w / 2), w * 0.40, w * 0.40)
+            p.drawPolyline(QPointF(w * 0.30, w * 0.52), QPointF(w * 0.45, w * 0.66), QPointF(w * 0.71, w * 0.37))
+
+        frame, btn, lab = self._add_toolbar_button(
+            self.ui.allStopBtn.parentWidget(), 'selfCheck', '自检',
+            '开盘前自检：拍四角和中心 5 个孔，检查相机出图、亮度、切边、托盘位置、曝光', draw)
         btn.clicked.connect(self.selfCheckClicked)
         self.ui.selfCheckBtn = btn
         self.ui.label_selfCheck = lab
