@@ -8,3 +8,9 @@ xxp_ui/**/__pycache__/
 *.log
 .idea/
 .pytest_cache/
+
+# 全部参数表：本机参数文件（每台机器不同，git pull 不覆盖）及其备份 / 重启标记
+xxp_ui/configs/params.local.yaml
+xxp_ui/configs/params.local.yaml.bak
+xxp_ui/configs/params.local.yaml.tmp
+xxp_ui/configs/.restart_requested

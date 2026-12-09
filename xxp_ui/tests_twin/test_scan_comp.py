@@ -452,7 +452,8 @@ def test_twin_align_live_reports_and_stops(twin):
 # --------------------------------------------------------------------------- 主界面
 
 @pytest.mark.mysql
-def test_main_window_scan_comp_button():
+def test_main_window_admin_console_scan_comp_and_align():
+    """补偿 / 对中在“管理员工具”里（2026-12-09 界面重排）：工具栏“自检”后面是“管理”，仅管理员可见。"""
     if not mysql_up():
         pytest.skip("本机没有 MySQL")
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -470,23 +471,42 @@ def test_main_window_scan_comp_button():
     mw = login.main_window
     bar = mw.ui.allStopBtn.parentWidget().parentWidget().layout()
     order = [bar.itemAt(i).widget().objectName() for i in range(bar.count()) if bar.itemAt(i).widget()]
-    assert order.index("frame_scanComp") == order.index("frame_selfCheck") + 1
-    assert mw.ui.label_scanComp.text() == "补偿"
-    mw.ui.scanCompBtn.click()
+    assert order.index("frame_admin") == order.index("frame_selfCheck") + 1
+    assert "frame_scanComp" not in order and "frame_align" not in order, "补偿 / 对中不再放在操作员工具栏"
+    assert mw.ui.frame_admin.isHidden(), "普通用户登录看不到“管理”"
+    mw.ui.lineEdit_5.setText("admin")
+    mw.ui.lineEdit_6.setText("123456")
+    mw.AdminLogin()
+    assert not mw.ui.frame_admin.isHidden()
+    mw.ui.adminBtn.click()
+    con = mw.admin_console
+    assert con is not None and con.isVisible()
+    con._ask = False
+    # 补偿
+    con.btn_comp.click()
     assert qs[0].get_nowait() == {"type": "Control", "func": "ScanComp"}
-    assert not mw.ui.scanCompBtn.isEnabled()
+    assert mw.is_busy() == "正在生成补偿，请稍后"
     mw.self_check_result = {"ok": False, "level": "不通过"}
     mw.getInfoFromDebug({"type": "scan_comp", "data": {"ok": True, "text": "拍摄位置补偿已生成"}})
-    assert mw.ui.scanCompBtn.isEnabled()
+    assert mw.is_busy() == "" and "已生成" in con.lbl_comp.text()
     assert mw.self_check_result is None, "补偿后之前的自检结论作废，需要重新自检"
-    # “对中”按钮在“补偿”后面；运行中按钮文字变“停止对中”，并锁住运行 / 自检 / 补偿
-    order = [bar.itemAt(i).widget().objectName() for i in range(bar.count()) if bar.itemAt(i).widget()]
-    assert order.index("frame_align") == order.index("frame_scanComp") + 1
-    mw.ui.alignBtn.click()
+    con.btn_comp_undo.click()
+    assert qs[0].get_nowait() == {"type": "Control", "func": "ScanCompUndo"}
+    # 对中：运行中锁住运行 / 自检 / 补偿；再点一次 = 停止
+    con.btn_align.click()
     assert qs[0].get_nowait() == {"type": "Control", "func": "AlignLive"}
     mw.getInfoFromDebug({"type": "align", "data": {"running": True, "text": "对中：焦后 中心 x+12 y+20 px ✗"}})
-    assert mw.ui.label_align.text() == "停止对中" and not mw.ui.runBtn.isEnabled() and not mw.ui.selfCheckBtn.isEnabled()
-    mw.ui.alignBtn.click()                                  # 运行中再点 = 停止（不被“检测进行中”拦住）
+    assert con.btn_align.text() == "停止对中" and "x+12" in con.lbl_align.text()
+    assert not mw.ui.runBtn.isEnabled() and not mw.ui.selfCheckBtn.isEnabled() and not con.btn_comp.isEnabled()
+    con.btn_align.click()
     assert qs[0].get_nowait() == {"type": "Control", "func": "AlignLive"}
     mw.getInfoFromDebug({"type": "align", "data": {"running": False, "text": "对中检查已停止"}})
-    assert mw.ui.label_align.text() == "对中" and mw.ui.runBtn.isEnabled() and mw.ui.scanCompBtn.isEnabled()
+    assert con.btn_align.text() == "开始实时对中" and mw.ui.runBtn.isEnabled() and con.btn_comp.isEnabled()
+    # 检测进行中：管理员工具里的补偿被拦下
+    mw.ui.runBtn.setEnabled(False)
+    con.btn_comp.click()
+    assert qs[0].empty() and "检测进行中" in con.lbl_comp.text()
+    mw.ui.runBtn.setEnabled(True)
+    # 退出管理员登录：“管理”和管理员工具都隐藏
+    mw.AdminUnlogin()
+    assert mw.ui.frame_admin.isHidden() and not con.isVisible()

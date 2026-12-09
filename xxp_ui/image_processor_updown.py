@@ -34,6 +34,8 @@ from Algorithm.Regis_Fusion.homography_loader import load_homography_matrices
 from Algorithm.Regis_Fusion import Regis_Fusion_lixian as _RF
 from Algorithm import camera_quality as _CQ
 
+_SCAN_CAMS = ('DA3827093', 'DA3562117', 'DA3562103')   # 焦后 / 焦前 / 焦面
+
 # ===========================
 # 新增：性能分析工具（来自第一个文件）
 # ===========================
@@ -1229,16 +1231,20 @@ class ImageProcessor:
         _default_old = str(_XXP_ROOT / "deploy" / "weights" / "ld_best.pt")
         _default_new = str(_XXP_ROOT / "deploy" / "weights" / "best.engine")
         _env_model = os.environ.get("XXP_MODEL_PATH", "").strip()
+        try:
+            _model_conf = float(os.environ.get("XXP_MODEL_CONF", "0.25") or 0.25)    # 全部参数表：检测置信度阈值
+        except ValueError:
+            _model_conf = 0.25
         self.model_configs = {
             "old": {#原模型
                 "type": "sahi_path",
                 "model_path": _env_model or os.environ.get("XXP_MODEL_PATH_OLD", _default_old),
-                "conf": 0.25,
+                "conf": _model_conf,
             },
             "new": {#tensort加速
                 "type": "sahi_yolo_preload",
                 "model_path": _env_model or os.environ.get("XXP_MODEL_PATH_NEW", _default_new),
-                "conf": 0.25,
+                "conf": _model_conf,
             }
         }
         # 工厂默认仍走 TensorRT（new）；实验室 SIL 通过 XXP_MODEL_KEY=old 切 .pt
@@ -1792,6 +1798,7 @@ class ImageProcessor:
 
     def getInfoFromDebug(self):
         while True:
+            data = None
             try:
                 data = self.debug_image_queue.get(timeout=2)
                 if not data:
@@ -1799,6 +1806,12 @@ class ImageProcessor:
                 _sid = data.get('scan_id') if isinstance(data, dict) else None
                 if not self._tray_open or (_sid is not None and _sid != self._scan_id):
                     self._begin_tray(_sid)
+                if not self._sync_surface(data):
+                    continue
+                if data.get('capture_failed') or any(c not in data for c in _SCAN_CAMS):
+                    _miss = data.get('missing') or [c for c in _SCAN_CAMS if c not in data]
+                    self._commit_failed_surface(self.scan_part_counter, _miss, '补拍后三台相机仍未到齐')
+                    continue
 
                 surface_total_start = time.perf_counter()
                 surface_timings = []
@@ -2022,73 +2035,10 @@ class ImageProcessor:
                         res = random.randint(0, 1)
 
                 with StepTimer("单面结果缓存/合并/发送UI", surface_timings):
-                    if self.scan_part_counter == 0:
-                        self.pending_sample_data = {
-                            'quality': res,
-                            'pic_path': current_pic_paths,
-                            'defections': defections,
-                            'result_pic_path': current_result_pic_path,
-                            'result_img': result_img,
-                            'circle_info': used_circle_info,
-                            'review': surface_review,
-                            'camera_qc': surface_qc
-                        }
-                        self.scan_part_counter = 1
-                        log_ts("[样本流程] 第一部分处理完成，等待第二部分")
-                    elif self.scan_part_counter == 1:
-                        log_ts("[样本流程] 第二部分处理完成，开始合并最终结果")
-                        first_part_data = self.pending_sample_data
-                        final_res = 1 if first_part_data['quality'] == 1 and res == 1 else 0
-                        # 待复核：整片 NG，且每个判 NG 的面都只因临界框而 NG
-                        _ng_surfaces = [(first_part_data['quality'], first_part_data.get('review', False)), (res, surface_review)]
-                        review_needed = final_res == 0 and all(rv for q, rv in _ng_surfaces if q == 0)
-                        final_defections = first_part_data['defections'] + defections
-                        self.final_sample_position += 1
-                        result_dir = self.result_dir
-                        os.makedirs(result_dir, exist_ok=True)
-
-                        tray_id = self.Tray_id if self.Tray_id is not None else "unknown_tray"
-                        base_name = f"{tray_id}_pos{self.final_sample_position}"
-                        # first_part_data 是第 1 面 / 上表面；result_img 是第 2 面 / 下表面。
-                        # 原代码这里把上下表面文件名写反了，现已修正。
-                        surface1_path = os.path.join(result_dir, f"{base_name}_surface上.jpg")
-                        if first_part_data['result_img'] is not None:
-                            cv2.imwrite(surface1_path, first_part_data['result_img'])
-                        surface2_path = os.path.join(result_dir, f"{base_name}_surface下.jpg")
-                        if result_img is not None:
-                            cv2.imwrite(surface2_path, result_img)
-
-                        final_sample_data = {
-                            'Tray_id': self.Tray_id,
-                            'quality': final_res,
-                            'pic_path': {'surface_1': first_part_data['pic_path'], 'surface_2': current_pic_paths},
-                            'pos': self.final_sample_position,
-                            'defections': final_defections,
-                            'result_pic_path': {
-                                'surface_1': first_part_data['result_pic_path'],
-                                'surface_2': current_result_pic_path
-                            },
-                            # 顺序保持与 surface_1 / surface_2 一致：
-                            # surface_1 = 第 1 面 / 上表面，surface_2 = 第 2 面 / 下表面。
-                            'result_img': [first_part_data['result_img'], result_img],
-                            'review_needed': review_needed,
-                            'quality_flags': self._quality_flags(first_part_data.get('camera_qc'))
-                        }
-                        print(final_sample_data)
-                        self.image_ui_queue.put({'type': 'Sample_detection_result', 'sample_data': final_sample_data})
-                        log_ts(f"[样本流程] 样本 {self.final_sample_position} 的最终结果已发送到UI，最终质量: {'合格' if final_res == 1 else '不合格'}")
-                        sample_completed = True
-                        sample_completed_position = self.final_sample_position
-                        self.pending_sample_data = {}
-                        self.scan_part_counter = 0
-
-                        if self.final_sample_position >= 144:
-                            self._camera_qc_finish_tray()
-                            self.final_sample_position = 0
-                            self._tray_open = False
-                            self.image_ui_queue.put({'type': 'info', 'data': 'finish'})
-                            log_ts("[样本流程] 所有样本处理完成")
-                            # print_performance_stats()
+                    sample_completed_position = self._commit_surface(
+                        part_number, res, current_pic_paths, defections, current_result_pic_path,
+                        result_img, used_circle_info, surface_review, surface_qc)
+                    sample_completed = sample_completed_position is not None
 
                 surface_total_elapsed = time.perf_counter() - surface_total_start
                 self.current_sample_processing_elapsed += surface_total_elapsed
@@ -2117,10 +2067,145 @@ class ImageProcessor:
                 print(f"图像处理过程中发生严重错误: {e}")
                 import traceback
                 traceback.print_exc()
-                self.pending_sample_data = {}
-                self.scan_part_counter = 0
-                self.current_sample_total_start = None
-                self.current_sample_processing_elapsed = 0.0
+                _h = data.get('hole') if isinstance(data, dict) else None
+                _committed = False
+                if _h and (self.final_sample_position + 1, self.scan_part_counter) == (int(_h), int(data.get('surface', -1))):
+                    try:      # 新格式：这一面记“处理出错”判 NG，片号保持对齐，不丢整片
+                        self._commit_failed_surface(self.scan_part_counter, [], f'处理出错：{e}')
+                        _committed = True
+                    except Exception as e2:
+                        print(f"记录处理出错的一面也失败了: {e2}")
+                if not _committed:
+                    self.pending_sample_data = {}
+                    self.scan_part_counter = 0
+                    self.current_sample_total_start = None
+                    self.current_sample_processing_elapsed = 0.0
+
+    def _sync_surface(self, data):
+        """按 Debug 发来的孔号 / 面号对齐（2026-12-09）。返回 False 表示这一组丢弃。
+
+        原来检测进程按到达顺序“两面配一片”：只要中途丢了一面，整盘余下的片全部错位，最后卡在 144。
+        现在每组带 hole（1..144）/ surface（0 = 第一面，1 = 第二面）：落后的（重复、过时）丢弃；
+        跳过的面按“采图失败”补上，后面的片照常对齐。老格式（没有 hole）仍按到达顺序。"""
+        hole, surf = data.get('hole'), data.get('surface')
+        if not hole or surf not in (0, 1):
+            return True
+        got = (int(hole), int(surf))
+        exp = (self.final_sample_position + 1, self.scan_part_counter)
+        if got < exp:
+            log_ts(f"[样本流程][警告] 收到第 {got[0]} 孔第 {got[1] + 1} 面，但已处理到第 {exp[0]} 孔第 {exp[1] + 1} 面：重复或过时的一组，丢弃")
+            return False
+        guard = 0
+        while (self.final_sample_position + 1, self.scan_part_counter) < got and guard < 288:
+            guard += 1
+            h, sf = self.final_sample_position + 1, self.scan_part_counter
+            log_ts(f"[样本流程][警告] 第 {h} 孔第 {sf + 1} 面没有收到图（下一组已是第 {got[0]} 孔第 {got[1] + 1} 面），按采图失败处理")
+            self._commit_failed_surface(sf, ['全部相机'], '没有收到这一面的图')
+        return True
+
+    def _commit_failed_surface(self, part_idx, missing, reason):
+        """这一面没采到完整的三相机图：判 NG（宁可多判，不漏判），标“采图失败，需复检”，生成一张说明图。"""
+        part_number = int(part_idx) + 1
+        hole = self.final_sample_position + 1
+        cam_cn = {'DA3827093': '焦后', 'DA3562117': '焦前', 'DA3562103': '焦面'}
+        miss_cn = [cam_cn.get(c, str(c)) for c in (missing or [])]
+        surf_cn = '上表面' if part_number == 1 else '下表面'
+        os.makedirs(self.result_dir, exist_ok=True)
+        path = os.path.join(self.result_dir, f"pos{hole}_surface{part_number}_detect.jpg")
+        img = np.full((512, 512, 3), 60, np.uint8)
+        cv2.putText(img, "CAPTURE FAILED", (40, 200), cv2.FONT_HERSHEY_SIMPLEX, 1.4, (0, 0, 255), 3, cv2.LINE_AA)
+        cv2.putText(img, f"hole {hole} surface {part_number}", (40, 270), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 255), 2, cv2.LINE_AA)
+        try:
+            cv2.imencode('.jpg', img)[1].tofile(path)
+        except Exception as e:
+            log_ts(f"[样本流程] 采图失败说明图保存失败: {e}")
+        why = (f"缺{'、'.join(miss_cn)}，" if miss_cn else '') + str(reason)
+        log_ts(f"[样本流程][警告] 第 {hole} 孔{surf_cn}采图失败（{why}）→ 这一片判 NG，需复检")
+        defect = {'defection_type': 'capture_failed', 'defection_pos': (0, 0), 'defection_size': 0,
+                  'reason': f"{surf_cn}采图失败：{why}"}
+        if self.scan_part_counter == 0 or self.current_sample_total_start is None:
+            self.current_sample_total_start = time.perf_counter()
+            self.current_sample_processing_elapsed = 0.0
+        done = self._commit_surface(part_number, 0, [], [defect], path, img, None, False, None,
+                                    flags=[f"{surf_cn}采图失败（{why}），需复检"])
+        if done is not None:
+            self.current_sample_total_start = None
+            self.current_sample_processing_elapsed = 0.0
+        return done
+
+    def _commit_surface(self, part_number, res, current_pic_paths, defections, current_result_pic_path,
+                        result_img, used_circle_info, surface_review, surface_qc, flags=None):
+        """一面的结果：第 1 面缓存，第 2 面与第 1 面合并成一片发给 UI。返回完成的片号，未完成返回 None。"""
+        sample_completed_position = None
+        if self.scan_part_counter == 0:
+            self.pending_sample_data = {
+                'quality': res,
+                'pic_path': current_pic_paths,
+                'defections': defections,
+                'result_pic_path': current_result_pic_path,
+                'result_img': result_img,
+                'circle_info': used_circle_info,
+                'review': surface_review,
+                'camera_qc': surface_qc,
+                'flags': list(flags or []),
+            }
+            self.scan_part_counter = 1
+            log_ts("[样本流程] 第一部分处理完成，等待第二部分")
+        elif self.scan_part_counter == 1:
+            log_ts("[样本流程] 第二部分处理完成，开始合并最终结果")
+            first_part_data = self.pending_sample_data
+            final_res = 1 if first_part_data['quality'] == 1 and res == 1 else 0
+            # 待复核：整片 NG，且每个判 NG 的面都只因临界框而 NG
+            _ng_surfaces = [(first_part_data['quality'], first_part_data.get('review', False)), (res, surface_review)]
+            review_needed = final_res == 0 and all(rv for q, rv in _ng_surfaces if q == 0)
+            final_defections = first_part_data['defections'] + defections
+            self.final_sample_position += 1
+            result_dir = self.result_dir
+            os.makedirs(result_dir, exist_ok=True)
+
+            tray_id = self.Tray_id if self.Tray_id is not None else "unknown_tray"
+            base_name = f"{tray_id}_pos{self.final_sample_position}"
+            # first_part_data 是第 1 面 / 上表面；result_img 是第 2 面 / 下表面。
+            # 原代码这里把上下表面文件名写反了，现已修正。
+            surface1_path = os.path.join(result_dir, f"{base_name}_surface上.jpg")
+            if first_part_data['result_img'] is not None:
+                cv2.imwrite(surface1_path, first_part_data['result_img'])
+            surface2_path = os.path.join(result_dir, f"{base_name}_surface下.jpg")
+            if result_img is not None:
+                cv2.imwrite(surface2_path, result_img)
+
+            final_sample_data = {
+                'Tray_id': self.Tray_id,
+                'quality': final_res,
+                'pic_path': {'surface_1': first_part_data['pic_path'], 'surface_2': current_pic_paths},
+                'pos': self.final_sample_position,
+                'defections': final_defections,
+                'result_pic_path': {
+                    'surface_1': first_part_data['result_pic_path'],
+                    'surface_2': current_result_pic_path
+                },
+                # 顺序保持与 surface_1 / surface_2 一致：
+                # surface_1 = 第 1 面 / 上表面，surface_2 = 第 2 面 / 下表面。
+                'result_img': [first_part_data['result_img'], result_img],
+                'review_needed': review_needed,
+                'quality_flags': (self._quality_flags(first_part_data.get('camera_qc'))
+                                  + first_part_data.get('flags', []) + list(flags or []))
+            }
+            print(final_sample_data)
+            self.image_ui_queue.put({'type': 'Sample_detection_result', 'sample_data': final_sample_data})
+            log_ts(f"[样本流程] 样本 {self.final_sample_position} 的最终结果已发送到UI，最终质量: {'合格' if final_res == 1 else '不合格'}")
+            sample_completed_position = self.final_sample_position
+            self.pending_sample_data = {}
+            self.scan_part_counter = 0
+
+            if self.final_sample_position >= 144:
+                self._camera_qc_finish_tray()
+                self.final_sample_position = 0
+                self._tray_open = False
+                self.image_ui_queue.put({'type': 'info', 'data': 'finish'})
+                log_ts("[样本流程] 所有样本处理完成")
+                # print_performance_stats()
+        return sample_completed_position
 
     @staticmethod
     def _quality_flags(qc):

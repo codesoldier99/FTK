@@ -7,6 +7,12 @@ import numpy as np
 import os
 
 
+def homography_config_path():
+    """配准矩阵文件：参数 XXP_HOMOGRAPHY_CONFIG（全部参数表），留空 = 本目录 homography_config.json。"""
+    p = (os.environ.get("XXP_HOMOGRAPHY_CONFIG") or "").strip()
+    return p or os.path.join(os.path.dirname(os.path.abspath(__file__)), "homography_config.json")
+
+
 def load_homography_matrices(config_path=None):
     """
     从配置文件加载旋转矩阵
@@ -19,10 +25,7 @@ def load_homography_matrices(config_path=None):
     """
     if config_path is None:
         # 默认配置文件路径
-        config_path = os.path.join(
-            os.path.dirname(__file__),
-            "homography_config.json"
-        )
+        config_path = homography_config_path()
 
     # 检查配置文件是否存在
     if not os.path.exists(config_path):

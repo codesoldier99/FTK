@@ -98,6 +98,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "free_run_fps": 5.0,
         "offline": [],
         "drop_prob": 0.0,
+        "faults": [],          # 定点故障注入：[{serial, hole, surface, kind: delay|drop, ms, count}]
         "exposure_range_us": [15.0, 9999500.0],
     },
     "light": {"initial_on": True, "port": "COM3"},
@@ -500,6 +501,34 @@ class SimWorld:
             cam.jobs.put((cam.busy_until, ev))
         self._log_trigger(ev)
         return ev
+
+    def take_fault(self, serial: str, ev) -> Optional[dict]:
+        """定点故障注入（camera.faults）：这一帧（某相机、某孔、某面）要不要晚到 / 丢掉。
+        每条规则 {serial, hole(1..144), surface(1 上 / 2 下), kind: delay|drop, ms, count(默认 1)}；
+        serial / surface 省略表示任意。用完 count 次后失效。返回命中的规则或 None。"""
+        faults = self.cfg["camera"].get("faults") or []
+        if not faults or ev is None:
+            return None
+        hole, _, _, dist = self.nearest_hole(ev.x0, ev.y0)
+        z = ev.z0_units / float(self.cfg["zaxis"]["units_per_mm"])
+        up, lo = self.true_focus(hole)
+        surf = 1 if abs(z - up) <= abs(z - lo) else 2
+        with self._lock:
+            for f in faults:
+                if f.get("serial", serial) != serial or int(f.get("hole", -1)) != hole + 1:
+                    continue
+                if int(f.get("surface", surf)) != surf:
+                    continue
+                if int(f.get("_used", 0)) >= int(f.get("count", 1)):
+                    continue
+                f["_used"] = int(f.get("_used", 0)) + 1
+                hit = dict(f)
+                break
+            else:
+                return None
+        self.log_event(serial, "fault_" + str(hit.get("kind")),
+                       f"故障注入：触发 #{ev.tid} 第 {hole + 1} 孔第 {surf} 面 {hit.get('kind')} {hit.get('ms', '')}")
+        return hit
 
     def _log_trigger(self, ev: TriggerEvent):
         hole, dx, dy, dist = self.nearest_hole(ev.x0, ev.y0)

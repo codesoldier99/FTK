@@ -1,3 +1,4 @@
+import os
 import sys
 import serial
 
@@ -10,7 +11,7 @@ class lightControllor:
     def initSerialPort(self):
             #初始化串口
         self.light = serial.Serial(
-            port='COM3',  # 串口号，根据实际情况修改
+            port=os.environ.get('XXP_LIGHT_PORT') or 'COM3',  # 串口号：全部参数表 XXP_LIGHT_PORT
             baudrate=9600,  # 波特率
             bytesize=8,  # 数据位
             parity='N',  # 校验位

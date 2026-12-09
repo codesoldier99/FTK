@@ -114,7 +114,9 @@ def test_mysql_tray_samples_and_defects(twin_run):
 
 def test_trigger_log_full_tray(twin_run):
     rows = list(csv.DictReader(open(twin_run["tmp"] / "simlog" / "triggers.csv", encoding="utf-8-sig")))
-    scan = [r for r in rows if r["hole"] and r["cams"] == "3"]
+    # 扫描从第 1 孔开始；之前的是开机空闲实时预览触发（起始位姿可能恰好落在某孔的拍摄半径内，如 144 孔、Z=6.0）
+    first = next(i for i, r in enumerate(rows) if r["hole"] == "1" and r["cams"] == "3")
+    scan = [r for r in rows[first:] if r["hole"] and r["cams"] == "3"]
     got = {(int(r["hole"]), int(r["surface"])) for r in scan}
     assert got == {(h, s) for h in range(1, 145) for s in (1, 2)}
     assert max(abs(float(r["dx_mm"])) + abs(float(r["dy_mm"])) + abs(float(r["dz_mm"])) for r in scan) < 1e-6

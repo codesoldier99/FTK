@@ -794,7 +794,8 @@ def _focus_tilt_deg():
         return float(v)
     try:
         import json
-        cfg = os.path.join(os.path.dirname(os.path.abspath(__file__)), "homography_config.json")
+        cfg = (os.environ.get("XXP_HOMOGRAPHY_CONFIG") or "").strip() or \
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "homography_config.json")
         with open(cfg, encoding="utf-8") as fh:
             d = json.load(fh)
         if "focus_tilt_deg" in d:

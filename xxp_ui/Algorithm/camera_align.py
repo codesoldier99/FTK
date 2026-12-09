@@ -23,6 +23,23 @@ CENTER_TOL_PX = 20.0          # 视场中心偏差容许（每边余量约 45 px
 DRIFT_TOL_PX = 15.0           # 相对配准标定的移动容许（焦前单帧噪声约 10 px，取中位后约 3~5 px）
 
 
+def _tol(key, default):
+    """容许值可在全部参数表里改（XXP_ALIGN_CENTER_TOL_PX / XXP_ALIGN_DRIFT_TOL_PX）。"""
+    import os
+    try:
+        return float(os.environ.get(key) or default)
+    except ValueError:
+        return float(default)
+
+
+def center_tol() -> float:
+    return _tol("XXP_ALIGN_CENTER_TOL_PX", CENTER_TOL_PX)
+
+
+def drift_tol() -> float:
+    return _tol("XXP_ALIGN_DRIFT_TOL_PX", DRIFT_TOL_PX)
+
+
 def fov_center(H, shape=(2048, 2048)) -> np.ndarray:
     """配准矩阵 H（相机原图 → 焦面坐标）下，相机画面中心在焦面画面中相对中心的位置 (px)。"""
     h, w = shape[:2]
@@ -76,8 +93,10 @@ def measure(frames: Sequence[Dict[str, np.ndarray]], Hs) -> dict:
     return out
 
 
-def verdict(m: dict, center_tol=CENTER_TOL_PX, drift_tol=DRIFT_TOL_PX) -> List[dict]:
+def verdict(m: dict, center_tol=None, drift_tol=None) -> List[dict]:
     """自检报告条目：每台相机两条（视场对中、配准是否还有效）。"""
+    center_tol = globals()["center_tol"]() if center_tol is None else center_tol
+    drift_tol = globals()["drift_tol"]() if drift_tol is None else drift_tol
     items = []
     for cam in CAMS:
         r = m.get(cam, {})
@@ -107,7 +126,7 @@ def live_text(m: dict) -> str:
             parts.append(f"{cam} 测不出")
             continue
         cx, cy = r["center_px"]
-        ok = np.hypot(cx, cy) <= CENTER_TOL_PX
+        ok = np.hypot(cx, cy) <= center_tol()
         parts.append(f"{cam} 中心 x{cx:+.0f} y{cy:+.0f} px {'✓' if ok else '✗'}（较标定移动 {np.hypot(*r['drift_px']):.0f}）")
     return "对中：" + "；".join(parts)
 

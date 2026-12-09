@@ -51,6 +51,13 @@ FTKPIC_ROOT = os.environ.get('XXP_FTKPIC_ROOT', 'E:/ftkpic')
 FOCUS_TABLE_CSV = os.environ.get('XXP_FOCUS_TABLE', r"C:\Users\Administrator\Desktop\工装盘焦面2.csv")
 
 
+def _env_float(name, default):
+    try:
+        return float(os.environ.get(name, '') or default)
+    except ValueError:
+        return float(default)
+
+
 def _project_path(p):
     """工厂工程目录（_FACTORY_PROJECT）下的路径；本机没有该目录时换成本工程目录。"""
     if os.path.isdir(_FACTORY_PROJECT) or not p.startswith(_FACTORY_PROJECT):
@@ -307,10 +314,10 @@ class Debug_UI(QtWidgets.QMainWindow):
             self.light = lightControllor()
 
             # print('gclib version:', self.g.GVersion())
-            self.g.GOpen('10.0.0.100 --direct -s ALL')
+            self.g.GOpen(os.environ.get('XXP_STAGE_ADDR') or '10.0.0.100 --direct -s ALL')
             print('载物台连接成功')
 
-            strtemp = '192.168.0.11'
+            strtemp = os.environ.get('XXP_MOTION_IP') or '192.168.0.11'
 
             iresult = self.Zmc.ZAux_OpenEth(strtemp)
             if 0 != iresult:
@@ -460,6 +467,10 @@ class Debug_UI(QtWidgets.QMainWindow):
         self.surface_buffer=[]
         self.stop_flag=False
         self.scan_groups_sent = 0      # 已发给检测进程的“面”数（三相机一组）
+        # 按相机身份凑组（window/frame_group.py）：补拍前的旧帧不会混进下一面
+        from window.frame_group import FrameGrouper
+        self._grouper = FrameGrouper((CAM_BACK, CAM_FRONT, CAM_FOCU),
+                                     stale_ttl_s=_env_float('XXP_FRAME_STALE_TTL_S', 3.0))
         self.img_get_finished = True
         self.camera_save = 0
         self.thread_run_status = 'idle'
@@ -551,7 +562,7 @@ class Debug_UI(QtWidgets.QMainWindow):
                     self.z_status()
                     self.camera_save = 4
                     self.status = 'snake_scan'
-                    self._shoot_and_wait()
+                    self._shoot_and_wait(0)
                     time.sleep(1)
                     print("拍了A")
 
@@ -561,7 +572,7 @@ class Debug_UI(QtWidgets.QMainWindow):
                     sleep(0.5)
                     self.camera_save = 4
                     self.status = 'snake_scan'
-                    self._shoot_and_wait()
+                    self._shoot_and_wait(1)
                     print("拍了B")
                     time.sleep(0.5)
 
@@ -589,7 +600,7 @@ class Debug_UI(QtWidgets.QMainWindow):
                     # self.condition.wait_for(lambda: self.thread_run_status == 'xy')
                     self.camera_save = 4
                     self.status = 'snake_scan'
-                    self._shoot_and_wait()
+                    self._shoot_and_wait(0)
                     # while not self.img_get_finished:
                     #     pass
                     # self.img_get_finished = False
@@ -601,7 +612,7 @@ class Debug_UI(QtWidgets.QMainWindow):
                     # sleep(0.2)
                     self.camera_save = 4
                     self.status ='snake_scan'
-                    self._shoot_and_wait()
+                    self._shoot_and_wait(1)
                     # while not self.img_get_finished:
                     #     pass
                     # self.img_get_finished = False
@@ -797,6 +808,7 @@ class Debug_UI(QtWidgets.QMainWindow):
         self._align_stop = False
         self.thread_align = threading.Thread(target=self.align_live_thread,
                                              args=(self.doubleSpinBox_16.value(), self.doubleSpinBox_17.value()),
+                                             kwargs={'hole': int(_env_float('XXP_ALIGN_HOLE', 66))},
                                              daemon=True)
         self.thread_align.start()
 
@@ -902,15 +914,31 @@ class Debug_UI(QtWidgets.QMainWindow):
         except Exception as e:
             return {'ok': False, 'undo': True, 'text': f'撤销补偿失败：{e}'}
 
-    def _shoot_and_wait(self, timeout=1.5):
-        """触发三相机，并等这一面的三帧都被处理、作为一组发出后再返回。
+    def _shoot_and_wait(self, surface=0, timeout=None):
+        """触发三相机，等这一面三台相机各一帧凑齐、作为一组发给检测进程后再返回。
 
-        原来触发后立即换 Z 拍下一面：上一面的帧晚到时会被算进下一面（同一相机两帧、另一台缺帧，
-        检测进程 KeyError 丢掉这一面），或者上一面发出时把 camera_save 清零导致下一面的帧被忽略。
-        超时（丢帧）时清掉残帧补拍一次，仍不齐就记日志继续（与原来行为相同）。
+        surface：0 = 每孔第一面（A 焦面 / 上表面），1 = 第二面。随组发出 hole / surface，检测进程按它配对，
+        不再按到达顺序“两面配一片”。
+        超时（XXP_FRAME_TIMEOUT_S，默认 1.5 s）补拍（XXP_FRAME_RETRIES，默认 1 次）；仍不齐时发一个
+        “采图失败”组（缺的相机列在 missing 里），检测进程把这一片判 NG 并标“采图失败，需复检”，后面的片不受影响。
         """
-        for attempt in range(2):
+        if timeout is None:
+            timeout = _env_float('XXP_FRAME_TIMEOUT_S', 1.5)
+        retries = int(_env_float('XXP_FRAME_RETRIES', 1))
+        g = getattr(self, '_grouper', None)
+        if g is None:
+            from window.frame_group import FrameGrouper
+            g = self._grouper = FrameGrouper((CAM_BACK, CAM_FRONT, CAM_FOCU),
+                                             stale_ttl_s=_env_float('XXP_FRAME_STALE_TTL_S', 3.0))
+        self._cur_surface = int(surface)
+        self.image_data = {}
+        self.camera_save_index = 0
+        g.begin({'hole': getattr(self, '_cur_hole', 0), 'surface': int(surface)})
+        for attempt in range(retries + 1):
             n0 = getattr(self, 'scan_groups_sent', 0)
+            g.arm()
+            self.camera_save = 4
+            self.status = 'snake_scan'
             self.takePhoto()
             t0 = time.time()
             while getattr(self, 'scan_groups_sent', 0) <= n0:
@@ -919,13 +947,35 @@ class Debug_UI(QtWidgets.QMainWindow):
                 time.sleep(0.005)
             else:
                 return True
-            print(f'[分组] 等三帧超时 {timeout}s（已到 {self.camera_save_index} 帧），第 {attempt + 1} 次')
-            if attempt == 0:
-                self.image_data = {}
-                self.camera_save_index = 0
-                self.camera_save = 4
-                self.status = 'snake_scan'
+            print(f'[分组] 第 {self._cur_hole} 孔第 {surface + 1} 面等三帧超时 {timeout}s'
+                  f'（已到 {g.present()}），第 {attempt + 1} 次')
+        missing = g.fail()
+        self.camera_save = 0
+        self.status = None
+        self.image_data = {}
+        self.camera_save_index = 0
+        print(f'[分组] 第 {self._cur_hole} 孔第 {surface + 1} 面采图失败，缺相机 {missing}；报给检测进程判“采图失败”')
+        self._send_surface({'capture_failed': True, 'missing': missing})
         return False
+
+    def _send_surface(self, data):
+        """把一面（三相机一组，或采图失败占位）发给检测进程，带上孔号 / 面号 / 本盘扫描号。"""
+        self.scan_groups_sent = getattr(self, 'scan_groups_sent', 0) + 1
+        self.indexofsurface = ~self.indexofsurface
+        self.xxp_pos += 1
+        if self.debug_image_queue:
+            data['result_pic_path'] = rf"{self.save_path_snakeScan}\检测结果\{self.pos_x},{self.pos_y}.jpg"
+            data['pos'] = self.xxp_pos
+            data['hole'] = getattr(self, '_cur_hole', 0)
+            data['surface'] = getattr(self, '_cur_surface', 0)
+            data['scan_id'] = getattr(self, '_scan_id', None)
+            _comp = getattr(self, '_scan_comp', None)
+            if _comp:
+                from Algorithm import scan_comp as _SCOMP
+                data['scan_comp_mm'] = _SCOMP.offset_for(_comp, getattr(self, '_cur_hole', 0))
+            self.debug_image_queue.put(data)
+        if self.xxp_pos >= 144:
+            self.xxp_pos = 0
 
 # 自动对焦
     def autofocus(self,mode):
@@ -1480,6 +1530,10 @@ class Debug_UI(QtWidgets.QMainWindow):
         if getattr(self, 'status', None) == 'self_check':   # 开盘前自检：只收帧，不走保存/分组
             self._sc_frames[number] = frame.copy()
             return
+        _g = getattr(self, '_grouper', None)
+        if _g is not None and _g.take_stale(number):       # 上一面补拍欠下、现在才到的旧帧：丢掉，不混进这一面
+            print(f'[分组] 丢弃相机 {number} 上一面晚到的旧帧')
+            return
 # 相机按钮取图
 #         print('chufa',self.timestatus,self.autofocus_flag)
 #         if self.flag == 'zdjj':
@@ -1599,11 +1653,13 @@ class Debug_UI(QtWidgets.QMainWindow):
                     img.save(pic_path)
                     img = np.array(img)  # 转回 numpy 用于后续处理
 
-                self.image_data[number] = {
-                    'frame': img,
-                    'pic_path': pic_path,
-                    # 'result_pic_path':result_pic_path
-                }
+                _item = {'frame': img, 'pic_path': pic_path}
+                if _g is not None:
+                    _group = _g.offer(number, _item)       # 三台各到一帧才算齐；同一台重复到帧取最新
+                    self.image_data = dict(_group) if _group is not None else {}
+                else:                                      # 没经过 botton_focus 的老调用：按原来的计数方式
+                    self.image_data[number] = _item
+                    _group = self.image_data if self.camera_save_index >= 3 else None
                 # if self.camera_save_index >= 3:
                 #
                 #     # 1. 确定当前表面的类型 (用于子进程区分处理)
@@ -1652,26 +1708,9 @@ class Debug_UI(QtWidgets.QMainWindow):
                     # if self.xxp_pos >= 144:
                     #     # 这里可以触发 UI 的完成消息
                     #     print("本盘 144 个样本已全部发送至处理队列")
-                if self.camera_save_index>=3:
-                    missing = [sn for sn in (CAM_BACK, CAM_FRONT, CAM_FOCU) if sn not in self.image_data]
-                    if missing:
-                        print(f'[分组] 警告：本组缺相机 {missing}（某台相机重复到帧），检测进程会丢弃这一面')
-                    self.scan_groups_sent = getattr(self, 'scan_groups_sent', 0) + 1
-                    self.indexofsurface = ~self.indexofsurface
-                    self.xxp_pos += 1
-                    if self.debug_image_queue:
-                        result_pic_path = rf"{self.save_path_snakeScan}\检测结果\{self.pos_x},{self.pos_y}.jpg"
-                        self.image_data['result_pic_path'] = result_pic_path
-                        self.image_data['pos'] = self.xxp_pos
-                        self.image_data['scan_id'] = getattr(self, '_scan_id', None)
-                        _comp = getattr(self, '_scan_comp', None)
-                        if _comp:
-                            from Algorithm import scan_comp as _SCOMP
-                            self.image_data['scan_comp_mm'] = _SCOMP.offset_for(_comp, getattr(self, '_cur_hole', 0))
-                        self.debug_image_queue.put(self.image_data)
-                        self.image_data = {}
-                    if self.xxp_pos>=144:
-                        self.xxp_pos=0
+                if _group is not None:
+                    self._send_surface(self.image_data)
+                    self.image_data = {}
                     self.camera_save_index=0
                     self.camera_save = 0
                     self.status = None

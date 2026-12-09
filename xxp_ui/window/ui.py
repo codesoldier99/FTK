@@ -164,10 +164,12 @@ class MyWindow(QMainWindow):
         self.ui.runBtn.clicked.connect(self.runBtnClicked)
         self.ui.allStopBtn.clicked.connect(self.stop)
         self.self_check_result = None      # 开盘前自检：None 未做 / 'running' / 自检报告 dict
+        self.align_running = False
+        self._scan_comp_busy = False
+        self.admin_console = None
         try:
             self._init_self_check_button()
-            self._init_scan_comp_button()
-            self._init_align_button()
+            self._init_admin_button()      # 补偿 / 对中 / 全部参数等工程功能在“管理”里（仅管理员可见）
         except Exception as e:
             print(f"[UI] 自检按钮初始化失败: {e}")
         self.ui.LoginBtn.clicked.connect(self.AdminLogin)
@@ -221,6 +223,7 @@ class MyWindow(QMainWindow):
             self.ui.stackedWidget_4.setCurrentIndex(1)
         else:
             self.ui.stackedWidget_4.setCurrentIndex(0)
+        self._set_admin_visible(mode != 'user')
         self.ui.setBtn.clicked.connect(lambda: self.ui_debug_queue.put({
             'type': 'Info',
             'data': 'show'
@@ -475,6 +478,11 @@ class MyWindow(QMainWindow):
             self.scan_start_time = data['start_time']
         if mtype == 'hardware_info':
             notification_manager.show_notification('设备初始化完成！')
+        if mtype in ('self_check_progress', 'self_check', 'scan_comp', 'align') and self.admin_console is not None:
+            try:
+                self.admin_console.on_debug_msg(mtype, data)
+            except Exception as e:
+                print(f"[UI] 管理员工具更新失败: {e}")
         if mtype == 'self_check_progress':
             notification_manager.show_notification(str(data))
         if mtype == 'self_check' and isinstance(data, dict):
@@ -981,41 +989,71 @@ class MyWindow(QMainWindow):
         bar.insertWidget(idx + 1, frame, bar.stretch(idx))
         return frame, btn, lab
 
-    def _init_scan_comp_button(self):
-        """“自检”后面加“补偿”按钮：用最近一整盘的相机质量记录生成每孔拍摄位置补偿（Algorithm/scan_comp.py）。"""
+    # ------------------------------------------------------------------ 管理员工具
+    def _init_admin_button(self):
+        """“自检”后面加“管理”按钮（仅管理员可见）：打开管理员工具（window/admin_console.py）。"""
         from PyQt5.QtCore import QPointF
+        import math
 
-        def draw(p, w):
-            p.drawEllipse(QPointF(w / 2, w / 2), w * 0.30, w * 0.30)
-            for a, b in (((0.50, 0.08), (0.50, 0.30)), ((0.50, 0.70), (0.50, 0.92)),
-                         ((0.08, 0.50), (0.30, 0.50)), ((0.70, 0.50), (0.92, 0.50))):
-                p.drawLine(QPointF(w * a[0], w * a[1]), QPointF(w * b[0], w * b[1]))
-            p.drawPoint(QPointF(w / 2, w / 2))
+        def draw(p, w):                       # 齿轮
+            c = w / 2
+            p.drawEllipse(QPointF(c, c), w * 0.14, w * 0.14)
+            p.drawEllipse(QPointF(c, c), w * 0.28, w * 0.28)
+            for k in range(8):
+                a = k * math.pi / 4
+                p.drawLine(QPointF(c + w * 0.28 * math.cos(a), c + w * 0.28 * math.sin(a)),
+                           QPointF(c + w * 0.41 * math.cos(a), c + w * 0.41 * math.sin(a)))
 
         frame, btn, lab = self._add_toolbar_button(
-            self.ui.selfCheckBtn.parentWidget(), 'scanComp', '补偿',
-            '拍摄位置补偿：用最近一整盘的相机质量记录和自检时的平台方向标定，生成每个孔的拍摄位置修正，减少切边', draw)
-        btn.clicked.connect(self.scanCompClicked)
-        self.ui.scanCompBtn = btn
-        self.ui.label_scanComp = lab
+            self.ui.selfCheckBtn.parentWidget(), 'admin', '管理',
+            '管理员工具：三相机对中、拍摄位置补偿、全部参数、离线工具、系统信息', draw)
+        btn.clicked.connect(self.openAdminConsole)
+        self.ui.adminBtn = btn
+        self.ui.label_admin = lab
+        self.ui.frame_admin = frame
 
-    def _init_align_button(self):
-        """“补偿”后面加“对中”按钮：实时显示焦后 / 焦前相机视场中心相对焦面相机的偏差（Algorithm/camera_align.py）。"""
-        from PyQt5.QtCore import QPointF
+    def _set_admin_visible(self, on):
+        f = getattr(self.ui, 'frame_admin', None)
+        if f is not None:
+            f.setVisible(bool(on))
+        if not on and self.admin_console is not None:
+            self.admin_console.hide()
 
-        def draw(p, w):
-            for k in (0.18, 0.34):
-                p.drawEllipse(QPointF(w / 2, w / 2), w * k, w * k)
-            p.drawLine(QPointF(w * 0.06, w / 2), QPointF(w * 0.94, w / 2))
-            p.drawLine(QPointF(w / 2, w * 0.06), QPointF(w / 2, w * 0.94))
+    def openAdminConsole(self):
+        if self.admin_console is None:
+            from .admin_console import AdminConsole
+            self.admin_console = AdminConsole(self)
+        self.admin_console.show()
+        self.admin_console.raise_()
+        self.admin_console.activateWindow()
+        return self.admin_console
 
-        frame, btn, lab = self._add_toolbar_button(
-            self.ui.scanCompBtn.parentWidget(), 'align', '对中',
-            '三相机对中：停在中心孔连续拍照，实时显示焦后 / 焦前相机视场中心偏焦面多少 px。调相机转接口时用，再点一次停止', draw)
-        btn.clicked.connect(self.alignClicked)
-        self.ui.alignBtn = btn
-        self.ui.label_align = lab
-        self.align_running = False
+    def is_busy(self):
+        """管理员工具发命令前问一下：检测 / 自检进行中返回原因，空闲返回空串。"""
+        if self.self_check_result == 'running':
+            return '自检进行中，请稍后'
+        if not self.ui.runBtn.isEnabled() and not self.align_running:
+            return '检测进行中，请先停止'
+        if self._scan_comp_busy:
+            return '正在生成补偿，请稍后'
+        return ''
+
+    def openDebugWindow(self):
+        self.ui_debug_queue.put({'type': 'Info', 'data': 'show'})
+
+    def request_restart(self):
+        """管理员工具“保存并重启”：写重启标记后退出；main.py 等子进程退出后重新启动。"""
+        if not self.ui.runBtn.isEnabled() and not self.align_running:
+            notification_manager.show_notification('检测进行中，不能重启。请先停止')
+            return False
+        flag = Path(__file__).resolve().parents[1] / 'configs' / '.restart_requested'
+        try:
+            flag.write_text(time.strftime('%Y-%m-%d %H:%M:%S'), encoding='utf-8')
+        except OSError as e:
+            notification_manager.show_notification(f'重启失败：{e}')
+            return False
+        self.ui.close()
+        return True
 
     def alignClicked(self):
         if not self.align_running and not self.ui.runBtn.isEnabled():
@@ -1030,10 +1068,8 @@ class MyWindow(QMainWindow):
         if running != getattr(self, 'align_running', False):
             self.align_running = running
             try:
-                self.ui.label_align.setText('停止对中' if running else '对中')
                 self.ui.runBtn.setEnabled(not running)
                 self.ui.selfCheckBtn.setEnabled(not running)
-                self.ui.scanCompBtn.setEnabled(not running)
             except Exception:
                 pass
             if running:
@@ -1044,34 +1080,21 @@ class MyWindow(QMainWindow):
         if not self.ui.runBtn.isEnabled():
             notification_manager.show_notification('检测或自检进行中，不能生成补偿')
             return
-        self.ui.scanCompBtn.setEnabled(False)
+        if self._scan_comp_busy:
+            return
+        self._scan_comp_busy = True
         notification_manager.show_notification('正在生成拍摄位置补偿…')
         self.ui_debug_queue.put({'type': 'Control', 'func': 'ScanComp'})
 
+    def scanCompUndoClicked(self):
+        self.ui_debug_queue.put({'type': 'Control', 'func': 'ScanCompUndo'})
+
     def _on_scan_comp_result(self, rep):
-        try:
-            self.ui.scanCompBtn.setEnabled(True)
-        except Exception:
-            pass
+        self._scan_comp_busy = False
         text = str(rep.get('text', ''))
         notification_manager.show_notification(text)
         if rep.get('ok') and not rep.get('undo'):
             self.self_check_result = None        # 拍摄位置变了，之前的自检结论不再代表现状
-        from PyQt5.QtGui import QGuiApplication
-        if QGuiApplication.platformName() == 'offscreen' or os.environ.get('XXP_SELF_CHECK_DIALOG', '1') != '1':
-            return
-        try:
-            from PyQt5.QtWidgets import QMessageBox
-            box = QMessageBox(QMessageBox.Information if rep.get('ok') else QMessageBox.Warning, '拍摄位置补偿',
-                              text, QMessageBox.Ok, self)
-            if rep.get('ok') and not rep.get('undo'):
-                undo = box.addButton('撤销本次补偿', QMessageBox.RejectRole)
-                undo.clicked.connect(lambda: self.ui_debug_queue.put({'type': 'Control', 'func': 'ScanCompUndo'}))
-            box.setModal(False)
-            box.show()
-            self._scan_comp_box = box
-        except Exception as e:
-            print(f"[UI] 补偿结果弹窗失败: {e}")
 
     def _init_self_check_button(self):
         """在工具栏“停止”后面加“自检”按钮。"""
@@ -1172,6 +1195,7 @@ class MyWindow(QMainWindow):
         if admin == admin_user_name and password == admin_password:
             self.ui.setBtn.setVisible(True)
             self.ui.label_10.setVisible(True)
+            self._set_admin_visible(True)
             self.ui.setBtn_4.clicked.connect(self.initConfigUI)
             self.ui.info.setText('管理员登录成功！')
             self.ui.stackedWidget_2.setCurrentIndex(0)
@@ -1188,4 +1212,5 @@ class MyWindow(QMainWindow):
         self.ui.stackedWidget_4.setCurrentIndex(1)
         self.ui.setBtn.setVisible(False)
         self.ui.label_10.setVisible(False)
+        self._set_admin_visible(False)
 

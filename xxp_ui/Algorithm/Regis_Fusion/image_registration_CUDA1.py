@@ -349,7 +349,9 @@ def main():
     print(f"\n所有结果已保存到: {result_dir}")
 
     # 保存旋转矩阵配置文件（JSON格式）
-    config_path = r"D:\zycgit\ZDevelop_Confocal\xxp_ui\Algorithm\Regis_Fusion\homography_config.json"
+    # 写到程序读取的位置（参数 XXP_HOMOGRAPHY_CONFIG，留空 = 本目录 homography_config.json；工厂机上与原固定路径相同）
+    config_path = (os.environ.get("XXP_HOMOGRAPHY_CONFIG") or "").strip() or \
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "homography_config.json")
     homography_config = {
         "H1_to_ref": homographies[0].tolist(),  # 焦后到焦面
         "H3_to_ref": homographies[2].tolist(),  # 焦前到焦面

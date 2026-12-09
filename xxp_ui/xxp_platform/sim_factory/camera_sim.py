@@ -210,6 +210,13 @@ class CameraWorker(QThread):
             st.dropped += 1
             self.world.log_event(self.camera_id, "frame_dropped", "故障注入：丢帧")
             return
+        fault = self.world.take_fault(self.camera_id, ev) if ev is not None else None
+        if fault is not None:
+            if fault.get("kind") == "drop":
+                st.dropped += 1
+                return
+            if fault.get("kind") == "delay":      # 帧晚到：这台相机的取流线程一起被拖住（与 USB 卡顿一致）
+                time.sleep(float(fault.get("ms", 0)) / 1000.0 * max(self.world.time_scale, 1e-6))
         try:
             frame = self.world.render(self.camera_id, ev)
         except Exception as e:  # 渲染出错不能让取流线程退出

@@ -1,4 +1,5 @@
 import multiprocessing
+import os
 import sys
 
 from PyQt5.QtWidgets import QApplication
@@ -30,7 +31,29 @@ def open_image_processor(debug_image_queue, image_debug_queue,ui_image_queue,ima
 
 
 
+RESTART_FLAG = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'configs', '.restart_requested')
+
+
+def _load_params():
+    """全部参数表（xxp_platform/params.py）：本机参数文件 configs/params.local.yaml 写入环境变量，
+    三个子进程继承同一份参数。启动前已设置的环境变量（bat / 测试）优先。"""
+    try:
+        from xxp_platform import params as P
+        r = P.apply_to_environ()
+        print(f"[参数] {r['file']}：应用 {len(r['applied'])} 项" +
+              (f"；外部已设置 {len(r['external'])} 项（以外部为准）" if r['external'] else ''))
+        for e in r['errors']:
+            print('[参数][警告]', e)
+    except Exception as e:      # 参数文件坏了也要能开机：全部按默认值
+        print(f'[参数][警告] 读取参数文件失败，全部用默认值：{e}')
+
+
 if __name__ == '__main__':
+    _load_params()
+    try:
+        os.remove(RESTART_FLAG)
+    except OSError:
+        pass
     exit_event = multiprocessing.Event()
 
     ui_debug_queue = Queue()
@@ -61,4 +84,11 @@ if __name__ == '__main__':
     ui.terminate()
     debug.terminate()
     processor.terminate()
+
+    # 管理员工具“保存并重启”：主界面写重启标记后退出，这里等子进程退干净（释放相机 / 串口）再拉起新实例
+    if os.path.exists(RESTART_FLAG):
+        for p in (ui, debug, processor):
+            p.join(timeout=10)
+        import subprocess
+        subprocess.Popen([sys.executable] + sys.argv, cwd=os.path.dirname(os.path.abspath(__file__)))
 
