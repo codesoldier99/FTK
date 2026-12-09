@@ -15,6 +15,9 @@
     XXP_TWIN_AUTORUN=1    自动以操作员身份登录并点“开始检测”（演示 / 自动测试）
     XXP_TWIN_MONITOR=0    不显示设备仿真监视窗口
 """
+# 高分屏：按 Windows 显示缩放比例自动缩放界面（100% 的工控屏不受影响），须在创建 QApplication 之前
+from xxp_platform.runtime.qt_env import enable_high_dpi as _enable_high_dpi
+_enable_high_dpi()
 import multiprocessing
 import os
 import sys

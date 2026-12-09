@@ -47,7 +47,9 @@ class TrayMap(QWidget):
             p.drawEllipse(P(hx, hy), r, r)
             if s > 6:
                 p.setPen(QColor(220, 220, 220))
-                p.setFont(QFont("Microsoft YaHei", max(6, int(s * 0.9))))
+                _f = QFont("Microsoft YaHei")
+                _f.setPixelSize(max(6, int(r * 0.9)))      # 按像素定字号：随孔圈大小缩放，不随 DPI 变
+                p.setFont(_f)
                 p.drawText(QRectF(P(hx, hy).x() - r, P(hx, hy).y() - r, 2 * r, 2 * r), Qt.AlignCenter, str(i))
         c = P(snap.get("x_mm", 0.0), snap.get("y_mm", 0.0))
         p.setPen(QPen(QColor(255, 80, 80), 2))

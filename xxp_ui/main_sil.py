@@ -13,6 +13,10 @@ xxp_ui 软件在环(SIL)入口 — 界面与工厂三进程架构一致，硬件
 """
 from __future__ import annotations
 
+# 高分屏：按 Windows 显示缩放比例自动缩放界面（100% 的工控屏不受影响），须在创建 QApplication 之前
+from xxp_platform.runtime.qt_env import enable_high_dpi as _enable_high_dpi
+_enable_high_dpi()
+
 import multiprocessing
 import os
 import sys

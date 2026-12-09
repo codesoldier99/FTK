@@ -49,6 +49,7 @@ class AdminConsole(QDialog):
         self.host = host
         self._ask = ask
         self.setWindowTitle("管理员工具")
+        self.setStyleSheet("QWidget{font-family:'Microsoft YaHei';font-size:10pt} QGroupBox{font-weight:bold}")
         self.setWindowFlags(self.windowFlags() | Qt.WindowMaximizeButtonHint | Qt.WindowMinimizeButtonHint)
         self.resize(1400, 860)
         self.align_running = False

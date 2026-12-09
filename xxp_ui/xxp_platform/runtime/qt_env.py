@@ -80,3 +80,25 @@ def describe() -> str:
     p = os.environ.get("QT_QPA_PLATFORM_PLUGIN_PATH", "")
     ok = Path(p, "qwindows.dll").exists() if p else False
     return f"QT_QPA_PLATFORM_PLUGIN_PATH={p} qwindows={ok}"
+
+
+def enable_high_dpi() -> None:
+    """按屏幕缩放比例自动放大界面（2026-12-09）。必须在创建 QApplication 之前调用，子进程继承环境变量。
+
+    原来没开 Qt 高 DPI 缩放：在 250% 缩放的高分屏（如 3840×2400）上，字体按 DPI 放大 2.5 倍而控件尺寸仍是
+    物理像素，主界面文字被截断、重叠；按像素设字号的窗口（孪生监视窗）字又小得看不清。
+    打开后 Qt 按 Windows 显示缩放比例整体缩放（允许 1.25 / 1.5 / 2.5 这类小数倍）；
+    100% 缩放的工控屏缩放系数为 1，界面与原来完全相同。
+    想关掉：启动前设 QT_ENABLE_HIGHDPI_SCALING=0；手动指定倍数：QT_SCALE_FACTOR=1.5。
+    """
+    os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
+    os.environ.setdefault("QT_SCALE_FACTOR_ROUNDING_POLICY", "PassThrough")
+    os.environ.pop("QT_DEVICE_PIXEL_RATIO", None)            # 已废弃的旧变量，会与上面冲突
+    try:
+        from PyQt5.QtCore import Qt, QCoreApplication
+        if QCoreApplication.instance() is None:
+            if os.environ.get("QT_ENABLE_HIGHDPI_SCALING") != "0":
+                QCoreApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
+            QCoreApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
+    except Exception:
+        pass
