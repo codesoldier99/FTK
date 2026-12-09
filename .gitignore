@@ -14,3 +14,6 @@ xxp_ui/configs/params.local.yaml
 xxp_ui/configs/params.local.yaml.bak
 xxp_ui/configs/params.local.yaml.tmp
 xxp_ui/configs/.restart_requested
+# 配方（料号）是各工厂自己的数据：在设备上建，用“导出 / 导入”在机器之间带
+xxp_ui/configs/recipes/*.yaml
+xxp_ui/configs/recipes/*.yaml.*

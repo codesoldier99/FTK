@@ -129,9 +129,31 @@ def _ensure_mysql():
     sil_mysql.start()
 
 
+RESTART_FLAG = ROOT / "configs" / ".restart_requested"
+
+
+def _load_params():
+    """与工厂 main.py 相同：本机参数文件 + 当前料号配方写入环境变量（孪生自己设的目录 / 模型以孪生为准）。"""
+    try:
+        from xxp_platform import params as P
+        r = P.apply_to_environ()
+        print(f"[参数] {r['file']}：应用 {len(r['applied'])} 项" +
+              (f"；料号 {r['recipe']}：配方 {len(r['recipe_applied'])} 项" if r.get('recipe') else ''))
+        for e in r['errors']:
+            print('[参数][警告]', e)
+    except Exception as e:
+        print(f'[参数][警告] 读取参数文件失败，全部用默认值：{e}')
+
+
 if __name__ == '__main__':
     multiprocessing.freeze_support()
+    _ORIG_ENV = dict(os.environ)        # 重启用（见 main.py）
     _twin_environ()
+    _load_params()
+    try:
+        os.remove(RESTART_FLAG)
+    except OSError:
+        pass
     _ensure_mysql()
     print("=" * 70)
     print(" FOCtek xxp_ui — 工厂孪生 SIL（工厂三进程 + 仿真硬件 + MySQL）")
@@ -167,3 +189,10 @@ if __name__ == '__main__':
     ui.terminate()
     debug.terminate()
     processor.terminate()
+
+    # 管理员工具“保存并重启” / 主界面切换料号：等子进程退干净再拉起新实例（与工厂 main.py 相同）
+    if RESTART_FLAG.exists():
+        for p in (ui, debug, processor):
+            p.join(timeout=10)
+        import subprocess
+        subprocess.Popen([sys.executable] + sys.argv, cwd=str(ROOT), env=_ORIG_ENV)

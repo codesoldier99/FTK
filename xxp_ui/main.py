@@ -45,6 +45,8 @@ def _load_params():
         r = P.apply_to_environ()
         print(f"[参数] {r['file']}：应用 {len(r['applied'])} 项" +
               (f"；外部已设置 {len(r['external'])} 项（以外部为准）" if r['external'] else ''))
+        if r.get('recipe'):
+            print(f"[料号] {r['recipe']}：配方覆盖 {len(r['recipe_applied'])} 项产品参数")
         for e in r['errors']:
             print('[参数][警告]', e)
     except Exception as e:      # 参数文件坏了也要能开机：全部按默认值
@@ -52,6 +54,9 @@ def _load_params():
 
 
 if __name__ == '__main__':
+    # 重启时用“应用参数之前”的环境拉起新实例：否则新实例把上次写进环境变量的参数当成“外部设置”，
+    # 刚保存的参数 / 刚切换的料号都不生效
+    _ORIG_ENV = dict(os.environ)
     _load_params()
     try:
         os.remove(RESTART_FLAG)
@@ -93,5 +98,5 @@ if __name__ == '__main__':
         for p in (ui, debug, processor):
             p.join(timeout=10)
         import subprocess
-        subprocess.Popen([sys.executable] + sys.argv, cwd=os.path.dirname(os.path.abspath(__file__)))
+        subprocess.Popen([sys.executable] + sys.argv, cwd=os.path.dirname(os.path.abspath(__file__)), env=_ORIG_ENV)
 

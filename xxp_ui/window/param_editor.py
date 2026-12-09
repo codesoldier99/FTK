@@ -46,8 +46,15 @@ class ParamEditor(QWidget):
     restart_requested = pyqtSignal()
     saved = pyqtSignal(str)
 
-    def __init__(self, parent=None, path: Optional[Path] = None, environ=None, ask=True):
+    def __init__(self, parent=None, path: Optional[Path] = None, environ=None, ask=True,
+                 keys=None, writer=None, reader=None):
+        """keys：只显示这些参数（配方编辑只列产品参数）；writer(values) 替代写本机参数文件
+        （配方编辑：写 <料号>.yaml）。两者都给 = 配方模式：不标“配方”来源、不锁配方决定的参数。"""
         super().__init__(parent)
+        self._reg = [p for p in P.REGISTRY if keys is None or p.key in set(keys)]
+        self._writer = writer
+        self._reader = reader                 # 配方模式：读 <料号>.yaml（相对路径展开成程序目录下的绝对路径）
+        self._recipe_mode = writer is not None
         self._path = Path(path) if path else P.params_file()
         self._env = os.environ if environ is None else environ
         self._ask = ask                     # 测试时 False：不弹确认框
@@ -120,8 +127,8 @@ class ParamEditor(QWidget):
         self.status = QLabel()
         lay.addWidget(self.status)
 
-        self.table.setRowCount(len(P.REGISTRY))
-        for i, p in enumerate(P.REGISTRY):
+        self.table.setRowCount(len(self._reg))
+        for i, p in enumerate(self._reg):
             self._rows[p.key] = i
             for c, text in ((C_KEY, p.key), (C_LABEL, p.label), (C_DEFAULT, P.display(p, p.default)),
                             (C_RANGE, _range_text(p)), (C_DESC, p.desc)):
@@ -138,7 +145,9 @@ class ParamEditor(QWidget):
         root.setData(0, Qt.UserRole, "")
         self.tree.addTopLevelItem(root)
         for g, name in P.GROUPS:
-            n = sum(1 for p in P.REGISTRY if p.group == g)
+            n = sum(1 for p in self._reg if p.group == g)
+            if not n:
+                continue
             it = QTreeWidgetItem([f"{name}（{n}）"])
             it.setData(0, Qt.UserRole, g)
             root.addChild(it)
@@ -299,7 +308,7 @@ class ParamEditor(QWidget):
         rows = {i.row() for i in self.table.selectedIndexes()}
         if len(rows) != 1:
             return
-        p = P.REGISTRY[rows.pop()]
+        p = self._reg[rows.pop()]
         lines = [f"{p.key}  {p.label}（{P.GROUP_NAME.get(p.group, p.group)}）",
                  f"默认值：{P.display(p, p.default)}    {_range_text(p)}", p.desc]
         if self._source.get(p.key) == "外部":
@@ -314,7 +323,7 @@ class ParamEditor(QWidget):
         it = self.tree.currentItem()
         g = it.data(0, Qt.UserRole) if it else ""
         only = self.only_changed.isChecked()
-        for p in P.REGISTRY:
+        for p in self._reg:
             i = self._rows[p.key]
             show = (not g or p.group == g)
             if q:
@@ -330,8 +339,16 @@ class ParamEditor(QWidget):
         if confirm and self._pending and self._ask:
             if QMessageBox.question(self, "刷新", f"放弃 {len(self._pending)} 项未保存的修改？") != QMessageBox.Yes:
                 return
-        rows = P.table(self._env, self._path)
-        file_vals, self._file_errors = P.read_file(self._path)
+        rows = [r for r in P.table(self._env, self._path, with_recipe=not self._recipe_mode)
+                if r["param"] in self._reg]
+        if self._reader is not None:
+            file_vals, self._file_errors = self._reader()
+            for r in rows:                  # 来源按配方文件算（P.table 读的是未展开的原文）
+                p = r["param"]
+                if r["source"] != "外部":
+                    r["source"] = "文件" if p.key in file_vals and not P.same(p, file_vals[p.key], p.default) else "默认"
+        else:
+            file_vals, self._file_errors = P.read_file(self._path)
         self._source = {r["param"].key: r["source"] for r in rows}
         # 显示值：外部的显示实际生效值；其余显示“文件里的值（下次启动生效的）”，文件里没有则默认值
         self._saved = {}
@@ -346,9 +363,12 @@ class ParamEditor(QWidget):
         self._errors.clear()
         self._loading = True
         try:
-            for p in P.REGISTRY:
+            for p in self._reg:
                 self._set_widget(p.key, self._saved[p.key])
-                self._widgets[p.key].setEnabled(self._source[p.key] != "外部")
+                locked = self._source[p.key] in ("外部", "配方")
+                self._widgets[p.key].setEnabled(not locked)
+                if self._source[p.key] == "配方":
+                    self._widgets[p.key].setToolTip("由当前料号的配方决定：请到“配方（料号）”页修改")
                 self._paint_row(p.key)
         finally:
             self._loading = False
@@ -376,11 +396,14 @@ class ParamEditor(QWidget):
             if self._ask:
                 QMessageBox.warning(self, "保存", "有输入错误（红色行），请改正后再保存：\n" + "\n".join(self._errors.values()))
             return False
-        file_vals, _ = P.read_file(self._path)
+        file_vals, _ = self._reader() if self._reader is not None else P.read_file(self._path)
         vals = {k: v for k, v in file_vals.items()}
         vals.update(self._pending)
         changed = list(self._pending)
-        P.write_file(self._path, vals)
+        if self._writer is not None:
+            self._writer(vals)
+        else:
+            P.write_file(self._path, vals)
         warn = P.check_paths({**{k: v for k, v in self._saved.items()}, **self._pending})
         warn = [w for w in warn if any(k in w for k in changed)]
         self.reload()
@@ -400,8 +423,8 @@ class ParamEditor(QWidget):
     def reset_selected(self):
         rows = sorted({i.row() for i in self.table.selectedIndexes()})
         for r in rows:
-            p = P.REGISTRY[r]
-            if self._source.get(p.key) == "外部":
+            p = self._reg[r]
+            if self._source.get(p.key) in ("外部", "配方"):
                 continue
             self.set_value(p.key, p.default)
 
@@ -414,7 +437,7 @@ class ParamEditor(QWidget):
         vals, errs = P.read_file(Path(path))
         n = 0
         for k, v in vals.items():
-            if self._source.get(k) == "外部":
+            if k not in self._widgets or self._source.get(k) in ("外部", "配方"):
                 continue
             if not P.same(P.BY_KEY[k], v, self._pending.get(k, self._saved.get(k))):
                 self.set_value(k, v)
@@ -454,4 +477,4 @@ class ParamEditor(QWidget):
     def running_differs(self) -> list:
         """已保存但还没生效（需要重启）的参数。"""
         return [k for k, v in self._saved.items()
-                if self._source.get(k) != "外部" and not P.same(P.BY_KEY[k], v, self._running.get(k))]
+                if self._source.get(k) not in ("外部", "配方") and not P.same(P.BY_KEY[k], v, self._running.get(k))]

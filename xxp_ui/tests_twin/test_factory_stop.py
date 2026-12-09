@@ -30,6 +30,7 @@ def test_scan_stops_after_stop_message(tmp_path):
 
     from PyQt5.QtWidgets import QApplication
     import window.debug_liubo_all as DL
+    DL.FTKPIC_ROOT = os.environ["XXP_FTKPIC_ROOT"]   # 模块可能已被别的测试先导入（导入时读一次）
     app = QApplication.instance() or QApplication(sys.argv)
     dq, uq, iq, _ = (queue.Queue() for _ in range(4))
     cwd = os.getcwd()

@@ -170,6 +170,7 @@ class MyWindow(QMainWindow):
         try:
             self._init_self_check_button()
             self._init_admin_button()      # 补偿 / 对中 / 全部参数等工程功能在“管理”里（仅管理员可见）
+            self._init_recipe_button()     # 料号：操作员选料号即可开工
         except Exception as e:
             print(f"[UI] 自检按钮初始化失败: {e}")
         self.ui.LoginBtn.clicked.connect(self.AdminLogin)
@@ -1011,6 +1012,87 @@ class MyWindow(QMainWindow):
         self.ui.adminBtn = btn
         self.ui.label_admin = lab
         self.ui.frame_admin = frame
+
+    def _init_recipe_button(self):
+        """“停止”后面加“料号”按钮（所有人可见）：显示当前料号，点开选料号 → 重启后按该料号的配方开工。"""
+        from PyQt5.QtCore import QRectF
+
+        def draw(p, w):                       # 标签（吊牌）
+            p.drawRoundedRect(QRectF(w * 0.18, w * 0.30, w * 0.64, w * 0.52), w * 0.06, w * 0.06)
+            p.drawLine(int(w * 0.30), int(w * 0.48), int(w * 0.70), int(w * 0.48))
+            p.drawLine(int(w * 0.30), int(w * 0.64), int(w * 0.58), int(w * 0.64))
+            p.drawLine(int(w * 0.50), int(w * 0.30), int(w * 0.50), int(w * 0.16))
+            p.drawEllipse(QRectF(w * 0.44, w * 0.08, w * 0.12, w * 0.12))
+
+        frame, btn, lab = self._add_toolbar_button(
+            self.ui.allStopBtn.parentWidget(), 'recipe', '料号',
+            '选择料号：每个料号有自己的检测模型、判定规则、曝光、扫描起点、对焦范围（管理员在“管理 → 配方”里维护）', draw)
+        btn.clicked.connect(self.recipeClicked)
+        self.ui.recipeBtn = btn
+        self.ui.label_recipe = lab
+        self.ui.frame_recipe = frame
+        self._refresh_recipe_label()
+
+    def _refresh_recipe_label(self):
+        from xxp_platform import recipes as R
+        running = R.running_part_no()
+        try:
+            chosen = R.selected_part_no()
+        except Exception:
+            chosen = running
+        lab = getattr(self.ui, 'label_recipe', None)
+        if lab is not None:
+            text = running or '料号'
+            lab.setText(text if len(text) <= 10 else text[:9] + '…')
+            if not hasattr(self, '_recipe_lab_style'):
+                self._recipe_lab_style = lab.styleSheet()
+            # 料号比“运行 / 停止”长：用小一号的字，免得被按钮列宽截断
+            lab.setStyleSheet(self._recipe_lab_style + ('; font: 10pt "Microsoft YaHei"' if running else ''))
+            lab.ensurePolished()
+            lab.setMinimumWidth(lab.fontMetrics().horizontalAdvance(lab.text()) + 6)
+            name = os.environ.get('XXP_RECIPE_NAME', '')
+            tip = f'当前料号：{running}　{name}' if running else '未选料号（产品参数按本机参数文件）'
+            if chosen != running:
+                tip += f'\n已选 {chosen or "（不用配方）"}，重启后生效'
+            lab.setToolTip(tip)
+            self.ui.recipeBtn.setToolTip(tip)
+        try:
+            title = self.ui.windowTitle().split('　料号：')[0]
+            self.ui.setWindowTitle(title + (f'　料号：{running}' if running else ''))
+        except Exception:
+            pass
+        return running
+
+    def recipeClicked(self, picker=None):
+        """选料号。picker 供测试注入（返回料号或 None）。"""
+        from PyQt5.QtWidgets import QMessageBox
+        from xxp_platform import recipes as R
+        busy = self.is_busy()
+        if busy:
+            notification_manager.show_notification(f'{busy}，不能切换料号')
+            return False
+        running, chosen = R.running_part_no(), R.selected_part_no()
+        if picker is None:
+            from .recipe_ui import RecipePicker
+            dlg = RecipePicker(self.ui, current=chosen, running=running)
+            part = dlg.part_no if dlg.exec_() == dlg.Accepted else None
+        else:
+            part = picker()
+        if not part or part == running:
+            if part and chosen != running:          # 选回正在用的：撤销待重启的选择
+                R.select(part)
+                self._refresh_recipe_label()
+            return False
+        r = R.load(part)
+        name = r.name if r else ''
+        if picker is None and QMessageBox.question(
+                self.ui, '切换料号', f'切换到料号 {part}　{name}？\n\n软件将重启（约 20 秒），重启后按该料号的参数检测。'
+        ) != QMessageBox.Yes:
+            return False
+        R.select(part)
+        notification_manager.show_notification(f'已切换到料号 {part}，正在重启…')
+        self._refresh_recipe_label()
+        return self.request_restart()
 
     def _set_admin_visible(self, on):
         f = getattr(self.ui, 'frame_admin', None)

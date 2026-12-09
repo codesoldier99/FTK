@@ -5,9 +5,10 @@
   * 主界面 = 操作员：开始 / 停止 / 自检 / 历史 / 统计。按钮少、不会误碰到标定类功能。
   * 管理员工具 = 工程师 / 设备管理员（管理员登录后工具栏出现“管理”）：
       1. 设备调试：自检、三相机对中（实时）、拍摄位置补偿 / 撤销、Debug 调试窗口、平台点位
-      2. 全部参数：全部运行参数（Mission Planner 式参数表，window/param_editor.py）
-      3. 离线工具：历史数据三相机对中检查、打开结果 / 原图 / 自检报告 / 日志目录
-      4. 系统信息：版本、模型文件、配准文件、参数文件、外部覆盖的参数
+      2. 配方（料号）：每个料号的产品参数；新建 / 复制 / 删除 / 设为当前 / 导入导出（window/recipe_ui.py）
+      3. 全部参数：全部运行参数（Mission Planner 式参数表，window/param_editor.py）
+      4. 离线工具：历史数据三相机对中检查、打开结果 / 原图 / 自检报告 / 日志目录
+      5. 系统信息：版本、模型文件、配准文件、参数文件、外部覆盖的参数
 这个窗口只发命令、显示结果；命令经主界面（host）发给 Debug 进程，与主界面按钮走同一条路，
 忙闲互锁（检测中不能对中 / 补偿）也由主界面统一判断。
 
@@ -34,7 +35,7 @@ from xxp_platform import params as P
 from .param_editor import ParamEditor
 
 ROOT = Path(__file__).resolve().parents[1]
-PAGES = ["设备调试", "全部参数", "离线工具", "系统信息"]
+PAGES = ["设备调试", "配方（料号）", "全部参数", "离线工具", "系统信息"]
 
 
 def _env(key):
@@ -66,6 +67,10 @@ class AdminConsole(QDialog):
         self.stack = QStackedWidget()
         lay.addWidget(self.stack, 1)
         self.stack.addWidget(self._page_device())
+        from .recipe_ui import RecipeManager
+        self.recipes = RecipeManager(params_path=params_path, ask=ask)
+        self.recipes.restart_requested.connect(self._restart)
+        self.stack.addWidget(self.recipes)
         self.params = ParamEditor(path=params_path, ask=ask)
         self.params.restart_requested.connect(self._restart)
         self.stack.addWidget(self.params)
@@ -80,6 +85,10 @@ class AdminConsole(QDialog):
             self.refresh_comp_status()
         if PAGES[i] == "系统信息":
             self.refresh_info()
+        if PAGES[i] == "全部参数" and not self.params.pending():
+            self.params.reload()            # 配方页改了当前料号 → 参数来源（配方 / 文件）跟着变
+        if PAGES[i] == "配方（料号）":
+            self.recipes.refresh()
 
     # ================================================================== 设备调试
     def _page_device(self):
@@ -344,6 +353,8 @@ def system_info_text() -> str:
     changed = [r for r in rows if r["changed"]]
     lines = [
         f"程序版本：{_git_version()}",
+        f"当前料号：{os.environ.get('XXP_RECIPE') or '（未选，产品参数按本机参数文件）'}"
+        + (f"　{os.environ.get('XXP_RECIPE_NAME', '')}" if os.environ.get('XXP_RECIPE') else ""),
         f"程序目录：{ROOT}",
         f"Python：{sys.version.split()[0]}  {sys.executable}",
         "",

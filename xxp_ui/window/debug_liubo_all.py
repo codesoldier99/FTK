@@ -119,6 +119,7 @@ class Debug_UI(QtWidgets.QMainWindow):
 
     timer = QTimer()
     condition = threading.Condition()
+    _preview_div = 5          # 预览图缩小倍数（新界面改成 2）
     def __init__(self,debug_ui_queue=None,ui_debug_queue=None,debug_image_queue=None,image_debug_queue=None,image_queue = None,mode='mainUICall'):
         super(Debug_UI, self).__init__()
         self.img_get_finished = False
@@ -180,6 +181,14 @@ class Debug_UI(QtWidgets.QMainWindow):
         self.camera_save = 0
         # 按钮绑定
         uic.loadUi(_project_path(r'D:\zycgit\ZDevelop_Confocal\xxp_ui\ui\debug.ui'), self)  # 加载UI文件
+        # 随料号的初值（全部参数 / 配方）：扫描起点、对焦范围、曝光框（原来写死在 debug.ui 里，曝光框与实际曝光还不一致）
+        self.doubleSpinBox_16.setValue(_env_float('XXP_SCAN_START_X', -12.3))
+        self.doubleSpinBox_17.setValue(_env_float('XXP_SCAN_START_Y', -27.3))
+        self.doubleSpinBox.setValue(_env_float('XXP_FOCUS_UPPER', 8.0))
+        self.doubleSpinBox_2.setValue(_env_float('XXP_FOCUS_LOWER', 7.5))
+        self.spinBox.setValue(int(_env_float('XXP_EXPOSURE_BACK', 40000)))
+        self.spinBox_3.setValue(int(_env_float('XXP_EXPOSURE_FRONT', 20000)))
+        self.spinBox_2.setValue(int(_env_float('XXP_EXPOSURE_FOCU', 7000)))
         if not mode == 'mainUICall':
             self.show()
         self.btn_save_105.clicked.connect(self.move_x)
@@ -255,6 +264,12 @@ class Debug_UI(QtWidgets.QMainWindow):
 
         self.timer.timeout.connect(self.update_status)
         self.timer.start(100)
+
+        # 工业视觉风格的调试界面（原控件重新布局，信号不变）；XXP_DEBUG_SKIN=0 用原界面
+        self._preview_div = 5
+        if os.environ.get('XXP_DEBUG_SKIN', '1') != '0':
+            from window.debug_skin import apply_debug_skin
+            apply_debug_skin(self)
 
         self.getUI_thread = GetInfo(self.ui_debug_queue)
         self.getUI_thread.message_received.connect(self.getInfoFromUI)
@@ -340,9 +355,10 @@ class Debug_UI(QtWidgets.QMainWindow):
             self.camList = sorted(camList, key=lambda camList: custom_order[camList['number']])
             print('三相机连接成功')
             #print('四相机连接成功')
-            self.camList[0]['cam'].MV_CC_SetFloatValue("ExposureTime", 40000)
-            self.camList[1]['cam'].MV_CC_SetFloatValue("ExposureTime", 20000)
-            self.camList[2]['cam'].MV_CC_SetFloatValue("ExposureTime", 7000)
+            # 曝光随料号（全部参数 / 配方里的 XXP_EXPOSURE_*）
+            self.camList[0]['cam'].MV_CC_SetFloatValue("ExposureTime", _env_float('XXP_EXPOSURE_BACK', 40000))
+            self.camList[1]['cam'].MV_CC_SetFloatValue("ExposureTime", _env_float('XXP_EXPOSURE_FRONT', 20000))
+            self.camList[2]['cam'].MV_CC_SetFloatValue("ExposureTime", _env_float('XXP_EXPOSURE_FOCU', 7000))
             #self.camList[3]['cam'].MV_CC_SetFloatValue("ExposureTime", 1000)
             if self.debug_ui_queue:
                 msg = {
@@ -1814,16 +1830,16 @@ class Debug_UI(QtWidgets.QMainWindow):
         q_img = QImage(frame.data, width, height, width, QImage.Format_Grayscale8)
         if number == CAM_BACK:
             # DA3827093 不进行翻转，直接显示
-            self.label_9.setPixmap(QPixmap.fromImage(q_img).scaled(width // 5, height // 5))
+            self.label_9.setPixmap(QPixmap.fromImage(q_img).scaled(width // self._preview_div, height // self._preview_div))
         if number == CAM_FRONT:
             transform = QTransform().scale(-1, 1)
             mirrored_img = q_img.transformed(transform)
-            self.label_10.setPixmap(QPixmap.fromImage(mirrored_img).scaled(width // 5, height // 5))
+            self.label_10.setPixmap(QPixmap.fromImage(mirrored_img).scaled(width // self._preview_div, height // self._preview_div))
         if number == CAM_FOCU:
-           self.label_8.setPixmap(QPixmap.fromImage(q_img).scaled(width // 5, height // 5))
+           self.label_8.setPixmap(QPixmap.fromImage(q_img).scaled(width // self._preview_div, height // self._preview_div))
            cv2.imwrite('frame.jpg',frame)
         #if number == 'DA6630523':
-           # self.label_13.setPixmap(QPixmap.fromImage(q_img).scaled(width // 5, height // 5))
+           # self.label_13.setPixmap(QPixmap.fromImage(q_img).scaled(width // self._preview_div, height // self._preview_div))
            # cv2.imwrite('frame.jpg',frame)
 
     # def camera_get_img(self,frame,number):

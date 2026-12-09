@@ -49,6 +49,8 @@ EXTERNAL_ENV = "XXP_PARAMS_EXTERNAL"      # 启动前就设置了的参数名（
 FILE_ENV = "XXP_PARAMS_FILE"              # 换一个参数文件（测试 / 多套配置）
 
 GROUPS: List[Tuple[str, str]] = [
+    ("recipe", "料号（配方）"),
+    ("acq", "采图设置（随料号）"),
     ("paths", "路径与数据"),
     ("model", "检测模型"),
     ("judge", "判定规则"),
@@ -88,6 +90,25 @@ class Param:
 _W = str(ROOT / "deploy" / "weights")
 
 REGISTRY: List[Param] = [
+    # ---------------------------------------------------------------- 料号（配方）：机器参数，记录本机用哪个料号
+    Param("XXP_RECIPE", "recipe", "当前料号", "str", "",
+          "选中料号后，该料号配方里的产品参数（检测模型、判定、融合、采图设置）覆盖本机参数文件。"
+          "工人在主界面“料号”里切换；留空 = 不用配方。"),
+    Param("XXP_RECIPE_DIR", "recipe", "配方目录", "dir", "",
+          "每个料号一个 <料号>.yaml。留空 = configs/recipes。多台设备共用配方可指向共享目录。"),
+
+    # ---------------------------------------------------------------- 采图设置（产品参数，随料号）
+    Param("XXP_EXPOSURE_BACK", "acq", "焦后相机曝光", "int", 40000,
+          "调试窗口里的曝光框也从这里取初值。", unit="us", lo=20, hi=1000000),
+    Param("XXP_EXPOSURE_FRONT", "acq", "焦前相机曝光", "int", 20000, unit="us", lo=20, hi=1000000),
+    Param("XXP_EXPOSURE_FOCU", "acq", "焦面相机曝光", "int", 7000, unit="us", lo=20, hi=1000000),
+    Param("XXP_SCAN_START_X", "acq", "扫描起点 X", "float", -12.3,
+          "整盘扫描第 1 孔的 X 坐标（调试窗口“起点 X”的初值）。", unit="mm", lo=-100, hi=100),
+    Param("XXP_SCAN_START_Y", "acq", "扫描起点 Y", "float", -27.3, unit="mm", lo=-100, hi=100),
+    Param("XXP_FOCUS_UPPER", "acq", "对焦搜索上限", "float", 8.0,
+          "自动对焦在上下限之间找最清晰的 Z。元件厚度不同要改。", unit="mm", lo=0, hi=50),
+    Param("XXP_FOCUS_LOWER", "acq", "对焦搜索下限", "float", 7.5, unit="mm", lo=0, hi=50),
+
     # ---------------------------------------------------------------- 路径与数据
     Param("XXP_RESULT_ROOT", "paths", "检测结果根目录", "dir", r"E:\ftkpic\results",
           "每次运行在此建 <时间戳>/tray<盘号>_<时分秒>/{融合结果,检测结果,相机质量}。"
@@ -223,6 +244,8 @@ REGISTRY: List[Param] = [
     # ---------------------------------------------------------------- 界面
     Param("XXP_UI_ADAPT", "ui", "界面按屏幕自适应缩放", "bool", False,
           "工控屏分辨率与设计不同时打开。"),
+    Param("XXP_DEBUG_SKIN", "ui", "设备调试窗口用新界面", "bool", True,
+          "深色工业风布局（三相机大视图 + 实时坐标 + 分页操作）。关掉则恢复原来的调试窗口。", restart=True),
 ]
 
 BY_KEY: Dict[str, Param] = {p.key: p for p in REGISTRY}
@@ -230,6 +253,15 @@ assert len(BY_KEY) == len(REGISTRY), "参数名重复"
 
 
 # =============================================================================== 值的转换与校验
+
+# 产品参数：随料号变（存在配方里）；其余是机器参数（存在本机参数文件）
+PRODUCT_GROUPS = ("acq", "model", "judge", "fusion")
+PRODUCT_EXTRA = ("XXP_FOCUS_TABLE", "XXP_SC_EXPOSURE_US")
+
+
+def is_product(p: Param) -> bool:
+    return p.group in PRODUCT_GROUPS or p.key in PRODUCT_EXTRA
+
 
 def parse(p: Param, raw: Any) -> Tuple[bool, Any, str]:
     """把用户输入 / 文件里的值转成参数类型。返回 (ok, value, 错误说明)。"""
@@ -390,7 +422,16 @@ def apply_to_environ(path: Optional[Path] = None, environ=None) -> Dict[str, Any
             continue
         env[k] = s
         applied.append(k)
-    return {"file": str(path), "applied": applied, "external": ext, "errors": errs}
+    # 当前料号的配方覆盖产品参数（外部设置的仍优先）
+    recipe = {"part_no": "", "applied": [], "errors": []}
+    try:
+        from . import recipes as R
+        recipe = R.apply(env, ext)
+    except Exception as e:                 # 配方坏了也要能开机
+        errs.append(f"读取配方失败：{e}")
+    errs.extend(recipe["errors"])
+    return {"file": str(path), "applied": applied, "external": ext, "errors": errs,
+            "recipe": recipe["part_no"], "recipe_applied": recipe["applied"]}
 
 
 def current_values(environ=None) -> Dict[str, Any]:
@@ -407,16 +448,29 @@ def current_values(environ=None) -> Dict[str, Any]:
     return out
 
 
-def table(environ=None, path: Optional[Path] = None) -> List[dict]:
-    """参数表的每一行：当前生效值、文件值、默认值、来源。"""
+def table(environ=None, path: Optional[Path] = None, with_recipe: bool = True) -> List[dict]:
+    """参数表的每一行：当前生效值、文件值、默认值、来源（外部 / 配方 / 文件 / 默认）。
+    with_recipe：按本机参数文件里选中的料号标出“配方”来源（编辑配方本身时传 False）。"""
     env = os.environ if environ is None else environ
     file_vals, _ = read_file(Path(path) if path else params_file())
     ext = set(external_keys(env))
     cur = current_values(env)
+    rec_keys = set()
+    if with_recipe:
+        try:
+            from . import recipes as R
+            part = (env.get(R.RECIPE_KEY) or "").strip() if R.RECIPE_KEY in ext else str(file_vals.get(R.RECIPE_KEY) or "")
+            r = R.load(part, R.recipe_dir(env, file_vals)) if part else None
+            if r is not None:
+                rec_keys = set(r.params)
+        except Exception:
+            pass
     rows = []
     for p in REGISTRY:
         if p.key in ext:
             src = "外部"
+        elif p.key in rec_keys:
+            src = "配方"
         elif p.key in file_vals and not same(p, file_vals[p.key], p.default):
             src = "文件"
         else:
@@ -456,7 +510,9 @@ def doc_markdown() -> str:
     lines = ["# 全部参数表", "",
              "由 `xxp_platform/params.py` 生成（`python -m xxp_platform.params doc`）。参数名即环境变量名。",
              "在软件里：管理员登录 → 工具栏“管理” → “全部参数”。改完“保存并重启”生效。",
-             "本机参数文件：`configs/params.local.yaml`（只存改过的，不进 git）。", ""]
+             "本机参数文件：`configs/params.local.yaml`（只存改过的，不进 git）。",
+             "标〔随料号〕的是产品参数：选了料号后以该料号配方（`configs/recipes/<料号>.yaml`）为准，"
+             "见 `xxp_platform/recipes.py`。", ""]
     for g, gname in GROUPS:
         ps = [p for p in REGISTRY if p.group == g]
         if not ps:
@@ -470,7 +526,8 @@ def doc_markdown() -> str:
                 rng = " / ".join(f"`{v}` {d}" if v else f"（空）{d}" for v, d in p.choices)
             dv = "（空）" if p.default in ("", None) else ("******" if p.secret else display(p, p.default))
             dv = dv.replace(str(ROOT), "<程序目录>")          # 文档与机器无关
-            lines.append(f"| `{p.key}` | {p.label} | {dv} | {rng} | {p.desc.replace('|', '/')} |")
+            tag = " 〔随料号〕" if is_product(p) else ""
+            lines.append(f"| `{p.key}` | {p.label}{tag} | {dv} | {rng} | {p.desc.replace('|', '/')} |")
         lines.append("")
     return "\n".join(lines)
 

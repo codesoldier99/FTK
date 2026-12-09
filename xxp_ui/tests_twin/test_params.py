@@ -18,7 +18,7 @@ FACTORY_FILES = [
     "Algorithm/Regis_Fusion/Regis_Fusion_lixian.py", "Algorithm/Regis_Fusion/homography_loader.py",
 ]
 # 不是“参数”：运行模式 / 内部开关（由启动器或参数系统自己设置）
-NOT_PARAMS = {"XXP_MODE", "XXP_PARAMS_FILE", "XXP_PARAMS_EXTERNAL",
+NOT_PARAMS = {"XXP_MODE", "XXP_RECIPE_NAME", "XXP_PARAMS_FILE", "XXP_PARAMS_EXTERNAL",
               "AOI_S2_THR"}      # AOI_S2_THR 是 XXP_STAGE2_THR 的旧别名（v31 包内用），参数表只登记 XXP_STAGE2_THR
 # 读取点默认值与登记表“默认”含义不同的（登记为可选值，留空 = 各读取点自己的默认）
 SITE_DEFAULT_DIFFERS = {"XXP_FAIL_CLOSED"}

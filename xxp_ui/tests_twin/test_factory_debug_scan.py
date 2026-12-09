@@ -47,6 +47,7 @@ def scan(tmp_path_factory):
 
     from PyQt5.QtWidgets import QApplication
     import window.debug_liubo_all as DL
+    DL.FTKPIC_ROOT = os.environ["XXP_FTKPIC_ROOT"]   # 模块可能已被别的测试先导入（导入时读一次）
 
     full = DL.getposxy
     DL.getposxy = lambda x, y: full(x, y)[:N_HOLES]
