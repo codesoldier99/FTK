@@ -314,11 +314,17 @@ class Debug_UI(QtWidgets.QMainWindow):
                 if msg['func'] == 'AlignLive':
                     self.toggle_align_live()
                 if msg['func'] == 'Move':
-                    button_num = int(msg['button_num'])
-                    self.g.GCommand(f'pPOSX={ self.xy_pos[button_num][0]}')
-                    self.g.GCommand('XQ  # MOVEX,1')
-                    self.g.GCommand(f'pPOSY={ self.xy_pos[button_num][1]}')
-                    self.g.GCommand('XQ  # MOVEY,2')
+                    # 孔号从 1 开始，与扫描顺序一致（第 i 个扫描位 = 第 i+1 孔）；按当前扫描起点算位置。
+                    # 旧代码用 xy_pos[孔号]：错一位，第 144 孔越界。
+                    idx = int(msg['button_num']) - 1
+                    xy = getposxy(self.doubleSpinBox_16.value(), self.doubleSpinBox_17.value())
+                    if 0 <= idx < len(xy):
+                        self.g.GCommand(f'pPOSX={xy[idx][0]}')
+                        self.g.GCommand('XQ  # MOVEX,1')
+                        self.g.GCommand(f'pPOSY={xy[idx][1]}')
+                        self.g.GCommand('XQ  # MOVEY,2')
+                    else:
+                        print(f'移动到孔位：孔号 {idx + 1} 超出范围 1–{len(xy)}')
 
     def Init_hardware(self):
         try:

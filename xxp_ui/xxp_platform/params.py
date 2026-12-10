@@ -168,6 +168,17 @@ REGISTRY: List[Param] = [
           choices=(("fused", "三焦面融合图"), ("focus", "仅焦面相机图"))),
     Param("XXP_SURF2_OWN_CIRCLE", "judge", "下表面单独拟合外圆", "bool", False,
           "默认下表面沿用上表面的外圆（同一位置）；元件会动时打开。"),
+    Param("XXP_CIRCLE_GEOM", "judge", "外圆与融合几何", "choice", "constrain",
+          "上表面检测外圆怎样利用融合阶段的稳健几何（元件边缘细线拟出的圆，跨轮更稳）。",
+          choices=(("constrain", "约束（默认）：用它做初值和校验，不一致或拟圆失败时改用它"),
+                   ("direct", "直接用融合几何的圆"),
+                   ("off", "不用（旧版）"))),
+    Param("XXP_CIRCLE_GEOM_DR", "judge", "外圆相对融合几何的半径偏移", "float", 15.0,
+          "检测外圆（亮边外沿）比融合几何的元件圆大多少。", unit="px", lo=-60.0, hi=60.0),
+    Param("XXP_CIRCLE_GEOM_CTOL", "judge", "外圆圆心允许偏差", "float", 25.0,
+          "约束模式下拟出的圆心离融合几何圆心超过此值就改用融合几何。", unit="px", lo=0.0, hi=200.0),
+    Param("XXP_CIRCLE_GEOM_RTOL", "judge", "外圆半径允许偏差", "float", 20.0,
+          "约束模式下拟出的半径与（融合几何半径 + 偏移）相差超过此值就改用融合几何。", unit="px", lo=0.0, hi=200.0),
 
     # ---------------------------------------------------------------- 图像融合
     Param("XXP_FUSION_ORIENT", "fusion", "融合条带方向", "choice", "flat",

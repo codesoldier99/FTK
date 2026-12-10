@@ -15,8 +15,16 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.chdir(ROOT)
 
+def _first_existing(*cands):
+    for c in cands:
+        if Path(c).exists():
+            return Path(c)
+    return Path(cands[0])
+
+
 RAW_RUNS = {
-    7: Path(os.environ.get("XXP_TEST_RUN7", r"E:/333/20261204_160321_485")),
+    7: Path(os.environ.get("XXP_TEST_RUN7") or _first_existing(r"E:/333/20261204_160321_485",
+                                                             r"E:/12月04-多批次测试/20261204_160321_485")),
     8: Path(os.environ.get("XXP_TEST_RUN8", r"E:/20261204_175539_8/20261204_175539_553")),
     9: Path(os.environ.get("XXP_TEST_RUN9", r"E:/20261204_181021_9/20261204_181021_888")),
 }

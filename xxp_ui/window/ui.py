@@ -178,7 +178,9 @@ class MyWindow(QMainWindow):
         self.ui.UnloginBtn.clicked.connect(self.AdminUnlogin)
         self.ui.ConfigBtn.setEnabled(False)
 
-        self.ui.setBtn_4.clicked.connect(self.initConfigUI)
+        # “调试2”（孔位移动面板，config.ui）已去掉（2026-12-10）：孔号与位置表错一位、第 144 孔越界、
+        # 未登录也能在扫描中移动载物台、每次管理员登录重复连接信号。frame_15 在 SIL 外壳里另作“参数配置”，故只隐藏。
+        self.ui.frame_15.hide()
 
         # 页面控制队列初始化
         self.page_history = deque([0])
@@ -283,6 +285,11 @@ class MyWindow(QMainWindow):
                     border-style: inset;
                 }
                 '''
+        if getattr(self, '_config_ui_wired', False):      # 只连接一次：旧代码每打开一次多连一遍，点一下发多次移动
+            self.config_ui.show()
+            self.config_ui.raise_()
+            return
+        self._config_ui_wired = True
         for (i, item) in enumerate(buttonList):
             item.setIcon(QIcon(None))
             item.setObjectName(f'config_{i + 1}')
@@ -1278,7 +1285,6 @@ class MyWindow(QMainWindow):
             self.ui.setBtn.setVisible(True)
             self.ui.label_10.setVisible(True)
             self._set_admin_visible(True)
-            self.ui.setBtn_4.clicked.connect(self.initConfigUI)
             self.ui.info.setText('管理员登录成功！')
             self.ui.stackedWidget_2.setCurrentIndex(0)
             self.ui.stackedWidget_4.setCurrentIndex(0)

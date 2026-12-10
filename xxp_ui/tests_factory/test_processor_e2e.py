@@ -128,10 +128,12 @@ def test_factory_pipeline_results_quality_flags_and_qc_files(tmp_path, monkeypat
 @pytest.mark.e2e
 def test_factory_pipeline_tray_finish_writes_summary_and_notifies(tmp_path, monkeypatch):
     P, qs = _make_processor(tmp_path, monkeypatch)
-    qc_dir = P.camera_qc.out_dir
     msgs = []
+    qc_dir = None
     for pos in (140, 141, 142, 143, 144):        # 第 5 片触发早期预警，第 144 片触发整盘汇总
         list(_run(P, qs, 8, [pos], tmp_path))
+        if qc_dir is None:                       # 12-09 起相机质量记录在每盘开始时才建（_begin_tray）
+            qc_dir = P.camera_qc.out_dir
     msgs.append(_wait(qs[3], "info", 120))       # finish 在样本结果之后才发
     P._camera_qc_pool.submit(lambda: None).result(timeout=60)   # 此时整盘汇总任务已在队列里
     msgs += _drain(qs[3])
@@ -142,7 +144,7 @@ def test_factory_pipeline_tray_finish_writes_summary_and_notifies(tmp_path, monk
     summ = [m for m in cq if m.get("summary_dir")]
     assert summ and summ[0]["summary_dir"] == qc_dir
     assert os.path.exists(os.path.join(qc_dir, "汇总.md"))
-    assert P.camera_qc.out_dir != qc_dir                           # 下一盘新建了记录
+    assert P.camera_qc is None or P.camera_qc.out_dir != qc_dir    # 本盘记录已收尾；下一盘开始时新建
     assert P.final_sample_position == 0
 
 

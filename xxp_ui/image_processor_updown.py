@@ -680,16 +680,134 @@ def extract_outer_diameter_points(
     return outer_points, inner_points
 
 
+def _env_float_c(name, default):
+    try:
+        return float(os.environ.get(name, "") or default)
+    except ValueError:
+        return float(default)
+
+
+def circle_geom_mode():
+    """检测外圆与融合稳健几何的关系：constrain（默认）/ direct / off，见 XXP_CIRCLE_GEOM。"""
+    m = os.environ.get("XXP_CIRCLE_GEOM", "constrain").strip().lower()
+    return m if m in ("constrain", "direct", "off") else "constrain"
+
+
+def _usable_geom(geom):
+    """只接受 detect_geometry_robust 的结果（含 r_in、没有 reason）；legacy 几何不可用。"""
+    if not geom or geom.get("reason") or "r_in" not in geom:
+        return None
+    try:
+        cx, cy = (float(v) for v in geom["center"])
+        r = float(geom["radius"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not (np.isfinite(cx) and np.isfinite(cy) and np.isfinite(r) and r > 0):
+        return None
+    return cx, cy, r
+
+
+def _fit_outer_circle(gray_8u, init_center, inner_center_tol=120):
+    """内边缘锚定的外径拟圆。成功返回 (cx, cy, r_outer, r_inner)，失败返回 (None, 原因)。"""
+    outer_points, inner_points = extract_outer_diameter_points(
+        gray_8u,
+        init_center=init_center,
+        num_angles=1440,
+        physical_radius_px=PHYSICAL_RADIUS_PX,
+        search_margin=170,
+        outer_radius_window=130,
+        min_inner_dark=120,
+        min_rise_contrast=16,
+        min_fall_drop=8,
+        edge_width_min=8,
+        edge_width_max=105,
+        prefer_edge_width=45,
+    )
+
+    if len(outer_points) < 30 or len(inner_points) < 30:
+        return None, f"边界点太少（外 {len(outer_points)} / 内 {len(inner_points)}）"
+
+    # 先拟合亮边内侧圆，用它作为样品位置锚点。
+    cx_inner, cy_inner, r_inner_fit, _ = ransac_circle(
+        inner_points,
+        iterations=3000,
+        threshold=10,
+        seed=42,
+        expected_radius=None,
+        expected_center=init_center,
+        center_tol=inner_center_tol,
+    )
+
+    # 利用内侧圆过滤一一对应的外侧点。
+    inner_dist = np.sqrt(
+        (inner_points[:, 0] - cx_inner) ** 2 +
+        (inner_points[:, 1] - cy_inner) ** 2
+    )
+    inner_residual = np.abs(inner_dist - r_inner_fit)
+
+    outer_dist_from_inner_center = np.sqrt(
+        (outer_points[:, 0] - cx_inner) ** 2 +
+        (outer_points[:, 1] - cy_inner) ** 2
+    )
+    edge_width = outer_dist_from_inner_center - r_inner_fit
+
+    valid_pair = (
+        (inner_residual < 15) &
+        (edge_width >= 8) &
+        (edge_width <= 105)
+    )
+
+    outer_points_filtered = outer_points[valid_pair]
+
+    if len(outer_points_filtered) < 30:
+        return None, f"成对外侧点太少（{len(outer_points_filtered)}）"
+
+    expected_outer_radius = r_inner_fit + float(np.median(edge_width[valid_pair]))
+
+    cx, cy, r_outer_fit, _ = ransac_circle(
+        outer_points_filtered,
+        iterations=3000,
+        threshold=10,
+        seed=42,
+        expected_radius=expected_outer_radius,
+        radius_tol=35,
+        expected_center=(cx_inner, cy_inner),
+        center_tol=60,
+    )
+
+    # 最终厚度检查：如果外径比内边缘大太多，大概率跳到了工装盘。
+    final_edge_width = r_outer_fit - r_inner_fit
+    if final_edge_width < 5 or final_edge_width > 110:
+        return None, (f"外径拟圆厚度异常: inner_r={r_inner_fit:.1f}, "
+                      f"outer_r={r_outer_fit:.1f}, width={final_edge_width:.1f}")
+    return (float(cx), float(cy), float(r_outer_fit), float(r_inner_fit)), ""
+
+
+def _masked_with_circle(img, cx, cy, r):
+    h, w = img.shape[:2]
+    mask = np.zeros((h, w), dtype=np.uint8)
+    cv2.circle(mask, (int(round(cx)), int(round(cy))), int(round(r)), 255, -1)
+    return cv2.bitwise_and(img, img, mask=mask)
+
+
 @timer_decorator()
-def detect_and_mask_circle(image):
+def detect_and_mask_circle(image, geom=None):
     """
     使用“内边缘锚定”的楔形片外径拟圆方法检测圆形并输出掩码。
-    完全兼容原接口：return masked_img, circle_info
+    返回 masked_img, circle_info；失败返回 (None, None)。
 
-    注意：
-    - 先拟合样品亮边内侧圆；
-    - 再用一一对应的外侧边界点拟合外径圆；
+    - 先拟合样品亮边内侧圆，再用一一对应的外侧边界点拟合外径圆；
     - 通过“外径半径 - 内边缘半径”的厚度约束，避免拟到工装盘。
+
+    geom：融合阶段的稳健几何（Regis_Fusion_lixian.LAST_FUSION_GEOM，元件边缘细线拟出的圆）。
+    2026-12-10 第 7/8/9 轮实测：稳健几何的元件圆跨轮更稳，单独的检测拟圆会拟到亮边内圈或跳到工装盘。
+    给了 geom 时按 XXP_CIRCLE_GEOM：
+      constrain（默认）：用 geom 圆心做初值；拟出的外圆必须与「geom 圆心、geom 半径 + 偏移」一致，
+                       否则（或拟圆失败）改用 geom 圆 + 偏移，不再判拟圆失败；
+      direct：直接用 geom 圆 + 偏移；
+      off：忽略 geom，与旧版完全相同。
+    偏移 XXP_CIRCLE_GEOM_DR：检测外圆（亮边外沿）比元件边缘细线圆大的像素数，实测中位约 15 px。
+    circle_info['source'] 记录用的是 fit / geom / geom_fallback。
     """
     if image is None:
         return None, None
@@ -708,104 +826,44 @@ def detect_and_mask_circle(image):
     else:
         gray_8u = gray
 
-    init_center = (w / 2.0, h / 2.0)
+    mode = circle_geom_mode()
+    g = _usable_geom(geom) if mode != "off" else None
+    if g is not None:
+        dr = _env_float_c("XXP_CIRCLE_GEOM_DR", 15.0)
+        g_circle = (g[0], g[1], g[2] + dr)
+    else:
+        g_circle = None
 
+    def _out(cx, cy, r, source):
+        info = {'center': (cx, cy), 'radius': r, 'extended_radius': r, 'source': source}
+        # mask 半径严格等于外径，不再外扩：圆外工装盘区域在检测前被置黑，减少工装盘崩边误报。
+        return _masked_with_circle(img, cx, cy, r), info
+
+    if g_circle is not None and mode == "direct":
+        return _out(*g_circle, "geom")
+
+    init_center = (g_circle[0], g_circle[1]) if g_circle is not None else (w / 2.0, h / 2.0)
     try:
-        outer_points, inner_points = extract_outer_diameter_points(
-            gray_8u,
-            init_center=init_center,
-            num_angles=1440,
-            physical_radius_px=PHYSICAL_RADIUS_PX,
-            search_margin=170,
-            outer_radius_window=130,
-            min_inner_dark=120,
-            min_rise_contrast=16,
-            min_fall_drop=8,
-            edge_width_min=8,
-            edge_width_max=105,
-            prefer_edge_width=45,
-        )
-
-        if len(outer_points) < 30 or len(inner_points) < 30:
-            return None, None
-
-        # 先拟合亮边内侧圆，用它作为样品位置锚点。
-        cx_inner, cy_inner, r_inner_fit, inner_inlier_points = ransac_circle(
-            inner_points,
-            iterations=3000,
-            threshold=10,
-            seed=42,
-            expected_radius=None,
-            expected_center=init_center,
-            center_tol=120,
-        )
-
-        # 利用内侧圆过滤一一对应的外侧点。
-        inner_dist = np.sqrt(
-            (inner_points[:, 0] - cx_inner) ** 2 +
-            (inner_points[:, 1] - cy_inner) ** 2
-        )
-        inner_residual = np.abs(inner_dist - r_inner_fit)
-
-        outer_dist_from_inner_center = np.sqrt(
-            (outer_points[:, 0] - cx_inner) ** 2 +
-            (outer_points[:, 1] - cy_inner) ** 2
-        )
-        edge_width = outer_dist_from_inner_center - r_inner_fit
-
-        valid_pair = (
-            (inner_residual < 15) &
-            (edge_width >= 8) &
-            (edge_width <= 105)
-        )
-
-        outer_points_filtered = outer_points[valid_pair]
-
-        if len(outer_points_filtered) < 30:
-            return None, None
-
-        expected_outer_radius = r_inner_fit + float(np.median(edge_width[valid_pair]))
-
-        cx, cy, r_outer_fit, inlier_points = ransac_circle(
-            outer_points_filtered,
-            iterations=3000,
-            threshold=10,
-            seed=42,
-            expected_radius=expected_outer_radius,
-            radius_tol=35,
-            expected_center=(cx_inner, cy_inner),
-            center_tol=60,
-        )
-
-        # 最终厚度检查：如果外径比内边缘大太多，大概率跳到了工装盘。
-        final_edge_width = r_outer_fit - r_inner_fit
-        if final_edge_width < 5 or final_edge_width > 110:
-            print(
-                f"外径拟圆厚度异常: inner_r={r_inner_fit:.1f}, "
-                f"outer_r={r_outer_fit:.1f}, width={final_edge_width:.1f}"
-            )
-            return None, None
-
+        fit, why = _fit_outer_circle(gray_8u, init_center, inner_center_tol=60 if g_circle is not None else 120)
     except Exception as e:
-        print(f"外径拟圆失败: {e}")
-        return None, None
+        fit, why = None, f"{e}"
 
-    # mask 半径严格等于拟合外径，不再外扩。
-    # 这样圆外工装盘区域会在检测前被置黑，减少工装盘崩边误报。
-    R_extended = r_outer_fit
+    if g_circle is None:
+        if fit is None:
+            print(f"外径拟圆失败: {why}")
+            return None, None
+        return _out(fit[0], fit[1], fit[2], "fit")
 
-    mask = np.zeros((h, w), dtype=np.uint8)
-    cv2.circle(mask, (int(round(cx)), int(round(cy))), int(round(R_extended)), 255, -1)
-
-    masked_img = cv2.bitwise_and(img, img, mask=mask)
-
-    circle_info = {
-        'center': (cx, cy),
-        'radius': r_outer_fit,
-        'extended_radius': R_extended
-    }
-
-    return masked_img, circle_info
+    ctol = _env_float_c("XXP_CIRCLE_GEOM_CTOL", 25.0)
+    rtol = _env_float_c("XXP_CIRCLE_GEOM_RTOL", 20.0)
+    if fit is not None:
+        dc = float(np.hypot(fit[0] - g_circle[0], fit[1] - g_circle[1]))
+        dr_err = abs(fit[2] - g_circle[2])
+        if dc <= ctol and dr_err <= rtol:
+            return _out(fit[0], fit[1], fit[2], "fit")
+        why = f"与融合几何不一致（圆心差 {dc:.1f} px，半径差 {dr_err:.1f} px）"
+    print(f"外径拟圆改用融合几何: {why}")
+    return _out(*g_circle, "geom_fallback")
 
 
 def apply_circle_mask(image, circle_info):
@@ -1536,7 +1594,8 @@ class ImageProcessor:
         conf_threshold=0.25,
         slice_height=1024,
         slice_width=1024,
-        reuse_circle_info=None
+        reuse_circle_info=None,
+        geom=None
     ):
         total_start = time.perf_counter()
         step_timings = []
@@ -1550,7 +1609,7 @@ class ImageProcessor:
                     # 注意（2026-12-05 实测 3 轮×144 片）：默认的「复用第一面」重复性更好
                     # （面级轮间一致率 0.83–0.86 vs 自己拟圆 0.77–0.88），因为第二面拟圆本身不稳
                     # （每轮 3–19 张失败），所以默认不开。
-                    masked_frame, circle_info = detect_and_mask_circle(frame)
+                    masked_frame, circle_info = detect_and_mask_circle(frame, geom=geom)
                     if masked_frame is None or circle_info is None:
                         print("  >> 第二面拟圆失败，回退复用第一面拟圆")
                         masked_frame, circle_info = apply_circle_mask(frame, reuse_circle_info)
@@ -1558,7 +1617,7 @@ class ImageProcessor:
                     masked_frame, circle_info = apply_circle_mask(frame, reuse_circle_info)
                     if masked_frame is None or circle_info is None:
                         print("  >> 警告: 复用圆 mask 失败，改为重新拟圆")
-                        masked_frame, circle_info = detect_and_mask_circle(frame)
+                        masked_frame, circle_info = detect_and_mask_circle(frame, geom=geom)
                     else:
                         center_x, center_y = circle_info['center']
                         radius = circle_info['radius']
@@ -1567,7 +1626,7 @@ class ImageProcessor:
                             f"半径: {radius:.1f}px"
                         )
                 else:
-                    masked_frame, circle_info = detect_and_mask_circle(frame)
+                    masked_frame, circle_info = detect_and_mask_circle(frame, geom=geom)
 
                 if masked_frame is None or circle_info is None:
                     print("  >> 警告: 圆形拟合失败，使用原始图像进行检测")
@@ -1918,6 +1977,7 @@ class ImageProcessor:
                     log_ts("[融合流程] 下表面跳过单应矩阵加载和图像配准融合，直接使用焦面图进行检测")
 
                 surface_qc = None
+                _geom = None
                 if part_number == 1:
                     _geom = _RF.LAST_FUSION_GEOM if fused_image is not None else None
                     surface_qc = self._camera_qc_surface1(pos_for_filename, img_back, img_focus, flip_img_front, _geom,
@@ -1948,7 +2008,8 @@ class ImageProcessor:
                             conf_threshold=0.25,
                             slice_height=1024,
                             slice_width=1024,
-                            reuse_circle_info=reuse_circle_info
+                            reuse_circle_info=reuse_circle_info,
+                            geom=_geom if part_number == 1 else None
                         )
                     log_ts(f"[检测流程] 瑕疵检测完成，检测到 {defect_count} 个瑕疵")
 
