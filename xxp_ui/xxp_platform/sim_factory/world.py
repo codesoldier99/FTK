@@ -644,6 +644,11 @@ class SimWorld:
                 px = float(opt["px_per_mm"])
                 sx, sy = opt.get("image_sign", [-1, -1])
                 tx, ty = sx * dx * px, sy * dy * px
+                # 故障注入“相机安装偏移”（监视窗口，练习对中）：这台相机的画面整体平移 (px，焦面坐标)
+                ms = (self.cfg["camera"].get("mount_shift_px") or {}).get(serial)
+                if ms:
+                    tx += float(ms[0]) * (-1 if serial == CAM_FRONT and sc.get("front_flipped", True) else 1)
+                    ty += float(ms[1])
                 if abs(tx) > 0.05 or abs(ty) > 0.05:
                     M = np.float32([[1, 0, tx], [0, 1, ty]])
                     img = cv2.warpAffine(img, M, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT,

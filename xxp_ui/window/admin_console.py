@@ -24,7 +24,7 @@ import sys
 import time
 from pathlib import Path
 
-from PyQt5.QtCore import QProcess, Qt, QUrl
+from PyQt5.QtCore import QProcess, QSize, Qt, QUrl
 from PyQt5.QtGui import QDesktopServices, QFont
 from PyQt5.QtWidgets import (
     QDialog, QFileDialog, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
@@ -59,10 +59,19 @@ class AdminConsole(QDialog):
         lay = QHBoxLayout(self)
         self.nav = QListWidget()
         self.nav.addItems(PAGES)
-        self.nav.setFixedWidth(150)
+        self.nav.setFixedWidth(170)
+        self.nav.setObjectName("xxp_nav")
         f = QFont(self.nav.font())
-        f.setPointSize(12)
+        f.setPointSize(11)
         self.nav.setFont(f)
+        try:
+            from . import theme as _T
+            for i, ic in enumerate(("tool", "tag", "adjustments-horizontal", "folders", "info-circle")):
+                if i < self.nav.count():
+                    self.nav.item(i).setIcon(_T.icon(ic))
+            self.nav.setIconSize(QSize(20, 20))
+        except Exception:
+            pass
         lay.addWidget(self.nav)
         self.stack = QStackedWidget()
         lay.addWidget(self.stack, 1)
@@ -78,6 +87,11 @@ class AdminConsole(QDialog):
         self.stack.addWidget(self._page_info())
         self.nav.currentRowChanged.connect(self._goto)
         self.nav.setCurrentRow(0)
+        try:
+            from .theme import style_dialog
+            style_dialog(self, design=(1400, 860), min_size=(820, 560))
+        except Exception:
+            pass
 
     def _goto(self, i):
         self.stack.setCurrentIndex(i)
@@ -118,6 +132,10 @@ class AdminConsole(QDialog):
         self.btn_align = QPushButton("开始实时对中")
         self.btn_align.clicked.connect(lambda: self._call("alignClicked"))
         v.addWidget(self.btn_align)
+        if hasattr(self.host, "openAlignTool"):
+            b = QPushButton("打开对中助手（靶盘 · 大字 · 方向提示）")
+            b.clicked.connect(lambda: self.host.openAlignTool())
+            v.addWidget(b)
         self.lbl_align = QLabel("—")
         f = QFont(self.lbl_align.font())
         f.setPointSize(16)

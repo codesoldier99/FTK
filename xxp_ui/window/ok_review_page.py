@@ -905,7 +905,11 @@ class OkReviewPage(QWidget):
         d = QFileDialog.getExistingDirectory(self, "选择图像文件夹", self.settings.value("last_folder", str(self.default_okroot)))
         if not d:
             return
-        self.settings.setValue("last_folder", d)
+        self.load_folder(d)
+
+    def load_folder(self, d):
+        """打开一个图像文件夹（含子目录）。工具箱「判图（示例整盘）」直接调用。"""
+        self.settings.setValue("last_folder", str(d))
         self.root = Path(d); self.task = {}; self.key_prefix = ""
         self.table.setColumnHidden(1, False)
         imgs = E.list_images(self.root, "焦面" if self.planeOnly.isChecked() else None)
@@ -1634,11 +1638,30 @@ def main():
                     break
         except Exception:
             pass
+    import argparse
+    ap = argparse.ArgumentParser(description="OK 片复核 / 标注 / 判图 / 仲裁")
+    ap.add_argument("--folder", help="启动后直接打开的图像文件夹")
+    ap.add_argument("--mode", choices=["annotate", "arbitrate"], default="annotate", help="标注（默认）/ 仲裁")
+    args, _ = ap.parse_known_args()
+    try:
+        from xxp_platform.runtime.qt_env import enable_high_dpi  # type: ignore
+        enable_high_dpi()
+    except Exception:
+        pass
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("OK 片复核")
-    w = QMainWindow(); w.setWindowTitle("FOCtek AOI · OK 片复核 / 外测真值")
+    try:
+        from window.theme import apply_app_theme  # type: ignore
+        apply_app_theme(app)
+    except Exception:
+        pass
+    w = QMainWindow(); w.setWindowTitle("FOCtek AOI · OK 片复核 / 标注 / 判图")
     page = OkReviewPage()
     w.setCentralWidget(page); w.resize(1700, 980); w.showMaximized()
+    if args.mode == "arbitrate":
+        page.modeBox.setCurrentIndex(1)
+    if args.folder and Path(args.folder).is_dir():
+        page.load_folder(args.folder)
     sys.exit(app.exec_())
 
 

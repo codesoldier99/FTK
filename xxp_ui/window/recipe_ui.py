@@ -42,6 +42,16 @@ class RecipePicker(QDialog):
                            "QListWidget::item{padding:10px;border-bottom:1px solid #ddd}"
                            "QListWidget::item:selected{background:#1296db;color:white}")
         self.resize(760, 620)
+        try:
+            from . import theme as _T
+            if _T.enabled():
+                _T.style_dialog(self, design=(760, 620), min_size=(480, 400), fill=0.7)
+                self.setStyleSheet(self.styleSheet() + (
+                    f"QListWidget::item{{padding:10px;border-bottom:1px solid {_T.BORDER}}}"
+                    f"QListWidget::item:selected{{background:{_T.PRIMARY};color:white}}"
+                    "QWidget{font-size:11pt}"))
+        except Exception:
+            pass
         self.part_no = ""
         self._dir = directory
         self._current = current

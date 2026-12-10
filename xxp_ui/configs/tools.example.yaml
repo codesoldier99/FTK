@@ -1,0 +1,18 @@
+# 工具箱自定义工具示例。复制为 configs/tools.yaml 后生效（工具箱窗口重新打开即可看到）。
+# 每一项是一个工具；command 是传给本程序 Python 的参数（可以是模块 -m xxx，也可以是脚本路径 + 参数）。
+# icon 是 ui/icons/tabler/ 下的图标文件名（不带 .svg）；没有这个图标时显示扳手图标。
+# admin_only: true 表示只有管理员登录后才显示。
+
+- name: 三相机对中检查（命令行）
+  icon: crosshair
+  group: 数据工具
+  desc: 用历史检测结果检查三台相机是否对中（结果写到 logs/tools/align.log）
+  command: ["tools/camera_alignment_check.py", "--help"]
+  admin_only: true
+
+# - name: 我的统计脚本
+#   icon: report-analytics
+#   group: 数据工具
+#   desc: 统计某一盘的缺陷分布
+#   command: ["-m", "tools.my_stats"]
+#   admin_only: false

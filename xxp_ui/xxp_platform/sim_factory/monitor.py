@@ -116,8 +116,17 @@ class TwinMonitor(QWidget):
         self.cb_light = QCheckBox("光源故障（不亮）")
         self.cmb_cam = QComboBox()
         self.cmb_cam.addItems(["相机全部在线", "焦后掉线", "焦前掉线", "焦面掉线"])
+        ms = world.cfg["camera"].get("mount_shift_px") or {}
+        self.sp_bx = self._spin(-150, 150, 1, (ms.get(CAM_BACK) or [0, 0])[0], " px")
+        self.sp_by = self._spin(-150, 150, 1, (ms.get(CAM_BACK) or [0, 0])[1], " px")
+        self.sp_fx = self._spin(-150, 150, 1, (ms.get(CAM_FRONT) or [0, 0])[0], " px")
+        self.sp_fy = self._spin(-150, 150, 1, (ms.get(CAM_FRONT) or [0, 0])[1], " px")
+        for sp in (self.sp_bx, self.sp_by, self.sp_fx, self.sp_fy):
+            sp.setDecimals(0)
         rows = [("托盘整体偏移 X", self.sp_dx), ("托盘整体偏移 Y", self.sp_dy), ("每孔随机偏差 σ", self.sp_jit),
-                ("实际焦面 − 焦面表", self.sp_dz), ("时间倍率（物理时长 ×）", self.sp_ts), ("丢帧概率", self.sp_drop)]
+                ("实际焦面 − 焦面表", self.sp_dz), ("时间倍率（物理时长 ×）", self.sp_ts), ("丢帧概率", self.sp_drop),
+                ("焦后相机安装偏移 X", self.sp_bx), ("焦后相机安装偏移 Y", self.sp_by),
+                ("焦前相机安装偏移 X", self.sp_fx), ("焦前相机安装偏移 Y", self.sp_fy)]
         for i, (name, wdg) in enumerate(rows):
             grid.addWidget(QLabel(name), i, 0)
             grid.addWidget(wdg, i, 1)
@@ -171,6 +180,8 @@ class TwinMonitor(QWidget):
         w.time_scale = self.sp_ts.value()
         w.cfg["camera"]["drop_prob"] = self.sp_drop.value()
         w.cfg["light"]["fault"] = self.cb_light.isChecked()
+        w.cfg["camera"]["mount_shift_px"] = {CAM_BACK: [self.sp_bx.value(), self.sp_by.value()],
+                                              CAM_FRONT: [self.sp_fx.value(), self.sp_fy.value()]}
         idx = self.cmb_cam.currentIndex()
         w.cfg["camera"]["offline"] = [] if idx == 0 else [[CAM_BACK, CAM_FRONT, CAM_FOCU][idx - 1]]
         w.log_event("twin", "fault_injection",

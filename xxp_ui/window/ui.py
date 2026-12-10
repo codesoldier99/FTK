@@ -179,8 +179,13 @@ class MyWindow(QMainWindow):
         self.ui.ConfigBtn.setEnabled(False)
 
         # “调试2”（孔位移动面板，config.ui）已去掉（2026-12-10）：孔号与位置表错一位、第 144 孔越界、
-        # 未登录也能在扫描中移动载物台、每次管理员登录重复连接信号。frame_15 在 SIL 外壳里另作“参数配置”，故只隐藏。
-        self.ui.frame_15.hide()
+        # 未登录也能在扫描中移动载物台、每次管理员登录重复连接信号。
+        # 这个位置改作「工具」（工具箱：OK片复核 / 标注 / 判图 / 仲裁 …，window/toolbox.py），所有人可见。
+        self.toolbox = None
+        self._is_admin = False
+        self.ui.label_11.setText('工具')
+        self.ui.setBtn_4.setToolTip('工具箱：OK片复核、标注、判图、仲裁等')
+        self.ui.setBtn_4.clicked.connect(self.openToolbox)
 
         # 页面控制队列初始化
         self.page_history = deque([0])
@@ -1108,7 +1113,23 @@ class MyWindow(QMainWindow):
         self._refresh_recipe_label()
         return self.request_restart()
 
+    def openToolbox(self):
+        try:
+            from .toolbox import ToolboxDialog
+            if self.toolbox is None or self.toolbox.is_admin != self._is_admin:
+                if self.toolbox is not None:
+                    self.toolbox.close()
+                self.toolbox = ToolboxDialog(is_admin=self._is_admin, parent=self.ui, host=self)
+                self.toolbox.setWindowFlags(self.toolbox.windowFlags() | QtCore.Qt.Window)
+            self.toolbox.show()
+            self.toolbox.raise_()
+            self.toolbox.activateWindow()
+        except Exception as e:
+            print(f'[工具箱] 打开失败: {e}')
+        return self.toolbox
+
     def _set_admin_visible(self, on):
+        self._is_admin = bool(on)
         f = getattr(self.ui, 'frame_admin', None)
         if f is not None:
             f.setVisible(bool(on))
@@ -1159,7 +1180,26 @@ class MyWindow(QMainWindow):
         if not self.align_running:
             notification_manager.show_notification('对中检查启动中…')
 
+    def openAlignTool(self):
+        """三相机对中助手（window/align_tool.py）：靶盘 + 大字偏差 + 方向提示，数据来自 Debug 进程实时对中。"""
+        try:
+            from .align_tool import AlignTool
+            if getattr(self, 'align_tool', None) is None:
+                self.align_tool = AlignTool(host=self, parent=self.ui)
+                self.align_tool.setWindowFlags(self.align_tool.windowFlags() | QtCore.Qt.Window)
+            self.align_tool.show()
+            self.align_tool.raise_()
+            self.align_tool.activateWindow()
+        except Exception as e:
+            print(f'[对中助手] 打开失败: {e}')
+        return getattr(self, 'align_tool', None)
+
     def _on_align(self, d):
+        try:
+            if getattr(self, 'align_tool', None) is not None:
+                self.align_tool.on_align_msg(d)
+        except Exception as e:
+            print(f'[对中助手] {e}')
         running = bool(d.get('running'))
         if running != getattr(self, 'align_running', False):
             self.align_running = running

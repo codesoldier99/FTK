@@ -113,7 +113,7 @@ def test_main_window_scales_without_clipping(app, main_window, size):
 
 def test_debug2_removed_and_toolbar_uses_svg_icons(app, main_window):
     ui = main_window.ui
-    assert not ui.frame_15.isVisibleTo(ui), "调试2 已去掉"
+    assert ui.frame_15.isVisibleTo(ui) and ui.label_11.text() == "工具", "原调试2位置改为工具箱"
     from window.theme import SvgIconEngine  # noqa: F401
     assert not ui.runBtn.icon().isNull() and ui.runBtn.iconSize().width() <= 40
     assert "楷体" not in ui.label_2.styleSheet() and "楷体" not in ui.pushButton_3.styleSheet()

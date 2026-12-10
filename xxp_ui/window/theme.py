@@ -163,6 +163,68 @@ def apply_app_theme(app: Optional[QApplication] = None) -> None:
         print(f"[UI] 主题初始化失败（继续使用默认外观）: {e}")
 
 
+# ---------------------------------------------------------------- 代码搭建的对话框（管理员工具、料号、参数表、工具箱）
+def dialog_qss(family: str) -> str:
+    """只作用于设置了它的窗口及其子控件。表格、输入框保持系统外观的可读性，按钮 / 分组 / 导航统一。"""
+    return f"""
+QWidget {{ font-family: "{family}"; font-size: 10pt; color: {TEXT}; }}
+QDialog, QStackedWidget > QWidget {{ background: {BG}; }}
+QGroupBox {{
+    background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 8px;
+    margin-top: 14px; padding: 12px 10px 10px 10px; font-weight: 600;
+}}
+QGroupBox::title {{ subcontrol-origin: margin; left: 12px; padding: 0 4px; color: {PRIMARY_DARK}; }}
+QPushButton {{
+    background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 5px;
+    padding: 5px 14px; min-height: 22px;
+}}
+QPushButton:hover {{ border-color: {PRIMARY}; color: {PRIMARY}; }}
+QPushButton:pressed {{ background: {PRIMARY_SOFT}; }}
+QPushButton:disabled {{ color: {DISABLED}; border-color: #E5E9ED; }}
+QPushButton:default {{ background: {PRIMARY}; border-color: {PRIMARY}; color: white; }}
+QListWidget#xxp_nav {{
+    background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 8px; padding: 6px 4px; outline: 0;
+}}
+QListWidget#xxp_nav::item {{ padding: 9px 8px; border-radius: 6px; margin: 1px 2px; }}
+QListWidget#xxp_nav::item:hover {{ background: #EEF2F5; }}
+QListWidget#xxp_nav::item:selected {{ background: {PRIMARY_SOFT}; color: {PRIMARY_DARK}; font-weight: 600; }}
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QTextEdit {{
+    background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 4px; padding: 3px 6px;
+    selection-background-color: {PRIMARY};
+}}
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QPlainTextEdit:focus {{ border-color: {PRIMARY}; }}
+QTableView, QTreeView, QListView {{
+    background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 4px;
+    gridline-color: #E5E9ED; selection-background-color: {PRIMARY_SOFT}; selection-color: {TEXT};
+}}
+QHeaderView::section {{
+    background: #EEF2F5; border: none; border-right: 1px solid {BORDER}; border-bottom: 1px solid {BORDER};
+    padding: 4px 6px; font-weight: 600;
+}}
+QTabBar::tab {{ padding: 6px 14px; }}
+QTabBar::tab:selected {{ color: {PRIMARY_DARK}; border-bottom: 2px solid {PRIMARY}; }}
+"""
+
+
+def style_dialog(w, design=(1280, 820), min_size=(760, 520), fill: float = 0.85) -> None:
+    """代码搭建的窗口：统一样式 + 按屏幕给初始大小。XXP_UI_THEME=0 时什么都不做。"""
+    if not enabled():
+        return
+    try:
+        w.setStyleSheet(dialog_qss(ui_font_family()))
+        scr = None
+        try:
+            scr = w.screen()
+        except Exception:
+            pass
+        scr = scr or QApplication.primaryScreen()
+        if scr is not None:
+            ww, hh = fit_window_size(design, min_size, scr.availableGeometry(), fill)
+            w.resize(ww, hh)
+    except Exception as e:  # noqa: BLE001
+        print(f"[UI] 对话框样式跳过: {e}")
+
+
 # ---------------------------------------------------------------- 尺寸
 def fit_window_size(design: Tuple[int, int], min_size: Tuple[int, int], screen_rect, fill: float = 0.9) -> Tuple[int, int]:
     """按屏幕可用区给出初始窗口大小：保持设计宽高比，不超过可用区的 fill 倍，不小于 min_size（可用区更小则贴合可用区）。"""

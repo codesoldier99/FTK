@@ -34,6 +34,7 @@ TOOLBAR = (
     ("historyBtn", "label_9", "history", T.PRIMARY),
     ("setBtn_3", "label_13", "settings", T.PRIMARY),
     ("setBtn", "label_10", "camera-cog", T.PRIMARY),
+    ("setBtn_4", "label_11", "apps", T.PRIMARY),
 )
 # 页面内按钮：对象名 → 图标
 PAGE_ICONS = {
