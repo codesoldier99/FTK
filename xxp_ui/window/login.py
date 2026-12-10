@@ -122,6 +122,12 @@ class Login(QMainWindow):
                 pass
 
         self.ui.label_3.hide()
+        if not _sil2:
+            try:
+                from .main_theme import apply_login as _apply_login_theme
+                _apply_login_theme(self)
+            except Exception as e:
+                print(f"[Login] 主题未应用: {e}")
 
         self.ui.show()
 

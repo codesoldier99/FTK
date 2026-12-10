@@ -246,6 +246,13 @@ class MyWindow(QMainWindow):
         self.getImage_thread.message_received.connect(self.getInfoFromImageProcessor)
         self.getImage_thread.start()
 
+        # 外观与自适应（矢量图标、统一字体、窗口随屏幕缩放）；XXP_UI_THEME=0 关闭，失败不影响运行
+        try:
+            from .main_theme import apply as _apply_main_theme
+            _apply_main_theme(self)
+        except Exception as e:
+            print(f"[UI] 主题未应用: {e}")
+
 
 
 
