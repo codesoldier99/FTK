@@ -210,25 +210,32 @@ def stage_manual(stage: Path):
 
 
 def make_icon(stage: Path):
-    """用 Tabler 的显微镜图标生成程序图标（深青色圆底白色线条），多尺寸 .ico。"""
-    from PyQt5.QtCore import QByteArray, QRectF, Qt
-    from PyQt5.QtGui import QColor, QGuiApplication, QImage, QPainter
-    from PyQt5.QtSvg import QSvgRenderer
-    from PIL import Image
-    app = QGuiApplication.instance() or QGuiApplication([])  # noqa: F841
-    svg = (APP_SRC / "ui" / "icons" / "tabler" / "microscope.svg").read_text(encoding="utf-8").replace("currentColor", "#FFFFFF")
-    img = QImage(256, 256, QImage.Format_ARGB32)
-    img.fill(Qt.transparent)
-    p = QPainter(img)
-    p.setRenderHint(QPainter.Antialiasing)
-    p.setBrush(QColor("#0E7C86")); p.setPen(Qt.NoPen)
-    p.drawEllipse(8, 8, 240, 240)
-    QSvgRenderer(QByteArray(svg.encode("utf-8"))).render(p, QRectF(48, 48, 160, 160))
-    p.end()
-    png = stage / "app.png"
-    img.save(str(png))
-    Image.open(png).save(stage / "app.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
-    png.unlink()
+    """程序图标：Tabler 显微镜图标（深青色圆底白色线条），多尺寸 .ico。
+    只用 PIL 按 SVG 的线段 / 圆弧画（不依赖 Qt 和屏幕，锁屏 / 远程会话下也能构建）。"""
+    from PIL import Image, ImageDraw
+    S = 1024                       # 先画大图再缩小，边缘平滑
+    k = S / 256 * 160 / 24         # 图标 24 单位 → 圆底中间 160/256 的区域
+    o = S / 256 * 48
+    w = int(round(2 * k))          # Tabler 线宽 2
+    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.ellipse([S * 8 / 256, S * 8 / 256, S * 248 / 256, S * 248 / 256], fill=(0x0E, 0x7C, 0x86, 255))
+    P = lambda x, y: (o + x * k, o + y * k)  # noqa: E731
+    white = (255, 255, 255, 255)
+    lines = [[(5, 21), (19, 21)], [(6, 18), (8, 18)], [(7, 18), (7, 21)],
+             [(9, 11), (12, 14), (18, 8), (15, 5), (9, 11)], [(10.5, 12.5), (9, 14)], [(17, 3), (20, 6)]]
+    for pts in lines:
+        xy = [P(*q) for q in pts]
+        d.line(xy, fill=white, width=w, joint="curve")
+        for x, y in xy:            # 圆头
+            d.ellipse([x - w / 2, y - w / 2, x + w / 2, y + w / 2], fill=white)
+    cx, cy = P(12, 15)             # 圆弧 M12 21 a6 6 0 0 0 3.715 -10.712：圆心 (12,15)，半径 6
+    r = 6 * k
+    d.arc([cx - r - w / 2, cy - r - w / 2, cx + r + w / 2, cy + r + w / 2], -51.7, 90, fill=white, width=w)
+    for x, y in (P(12, 21), P(15.715, 10.288)):
+        d.ellipse([x - w / 2, y - w / 2, x + w / 2, y + w / 2], fill=white)
+    im.resize((256, 256), Image.LANCZOS).save(
+        stage / "app.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
 
 
 def find_iscc(explicit: str = "") -> Path:
