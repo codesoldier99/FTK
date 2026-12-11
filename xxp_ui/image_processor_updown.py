@@ -1136,9 +1136,21 @@ def is_borderline_defect(defect):
     return size_px * 1.375 < t_um * (1.0 + size_m)
 
 
-def check_defect_in_region(defect_type, defect_size, defect_info, all_defects, region_ratio, radius):
+# 分区判定阈值（单位 μm，图纸要求）。2026-12-10 从 check_defect_in_region 的字面量抽出来，数值不变；
+# 判定规则试算器（tools/rule_sim.py）传入修改后的副本，用历史检测明细试算，不影响在线检测。
+DEFAULT_RULES = {
+    "um_per_px": 5.5 / 4,
+    "A": {"splash_um": 10.0, "scratch_width_um": 10.0, "scratch_length_um": 300.0, "scratch_count": 2},
+    "B": {"splash_min_um": 10.0, "splash_max_um": 50.0, "splash_count": 5, "scratch_um": 40.0, "scratch_total_um": 67.5},
+    "C": {"splash_max_um": 200.0, "scratch_um": 40.0},
+    "D": {"chipping_um": 100.0},
+}
+
+
+def check_defect_in_region(defect_type, defect_size, defect_info, all_defects, region_ratio, radius, rules=None):
+    R = rules or DEFAULT_RULES
     width, height = defect_size
-    pixel_factor = 5.5 / 4
+    pixel_factor = R["um_per_px"]
     max_size = max(width, height)
 
     # 崩边只允许出现在 D 区；A/B/C/OUT 中的 chipping 按误检忽略，
@@ -1160,17 +1172,17 @@ def check_defect_in_region(defect_type, defect_size, defect_info, all_defects, r
         # 2) 划痕宽度 < 0.01 mm，也就是 < 10 μm
         # 3) 划痕长度 < 0.3 mm，也就是 < 300 μm
         # 4) 划痕数量 < 2 条
-
-        spot_threshold = 10 / pixel_factor  # 10 μm -> px
-        scratch_width_threshold = 10 / pixel_factor  # 10 μm -> px
-        scratch_length_threshold = 300 / pixel_factor  # 300 μm -> px
+        a = R["A"]
+        spot_threshold = a["splash_um"] / pixel_factor
+        scratch_width_threshold = a["scratch_width_um"] / pixel_factor
+        scratch_length_threshold = a["scratch_length_um"] / pixel_factor
 
         if defect_type == 'splash':
             if max_size >= spot_threshold:
                 return False, (
                     f"区域A中发现超标麻点"
                     f"（尺寸{width:.1f}x{height:.1f}px，"
-                    f"阈值{spot_threshold:.1f}px，约10μm）"
+                    f"阈值{spot_threshold:.1f}px，约{a['splash_um']:g}μm）"
                 )
 
         elif defect_type == 'scratch':
@@ -1182,7 +1194,7 @@ def check_defect_in_region(defect_type, defect_size, defect_info, all_defects, r
                 return False, (
                     f"区域A中发现超宽划痕"
                     f"（宽度{scratch_width:.1f}px，"
-                    f"阈值{scratch_width_threshold:.1f}px，约10μm）"
+                    f"阈值{scratch_width_threshold:.1f}px，约{a['scratch_width_um']:g}μm）"
                 )
 
             # 再判断划痕长度
@@ -1190,7 +1202,7 @@ def check_defect_in_region(defect_type, defect_size, defect_info, all_defects, r
                 return False, (
                     f"区域A中发现超长划痕"
                     f"（长度{scratch_length:.1f}px，"
-                    f"阈值{scratch_length_threshold:.1f}px，约300μm）"
+                    f"阈值{scratch_length_threshold:.1f}px，约{a['scratch_length_um']:g}μm）"
                 )
 
             # A区划痕数量统计，严格限定在 region_ratio < 0.333
@@ -1200,43 +1212,46 @@ def check_defect_in_region(defect_type, defect_size, defect_info, all_defects, r
                 and 0 <= d.get('region_ratio', -1) < 0.333
             )
 
-            if scratch_count >= 2:
-                return False, f"区域A中划痕数量超标（{scratch_count}条，允许<2条）"
+            if scratch_count >= a["scratch_count"]:
+                return False, f"区域A中划痕数量超标（{scratch_count}条，允许<{a['scratch_count']}条）"
 
     elif 0.333 <= region_ratio < 0.519:
+        b = R["B"]
         if defect_type == 'splash':
-            min_threshold = 10 / pixel_factor
-            max_threshold = 50 / pixel_factor
+            min_threshold = b["splash_min_um"] / pixel_factor
+            max_threshold = b["splash_max_um"] / pixel_factor
             if max_size < min_threshold:
                 return True, ""
             elif max_size > max_threshold:
                 return False, f"区域B中发现过大麻点（尺寸{width:.1f}x{height:.1f}px，最大阈值{max_threshold:.1f}px）"
             else:
                 valid_splash_count = sum(1 for d in all_defects if d['type'] == 'splash' and 0.333 <= d['region_ratio'] < 0.519 and min_threshold <= max(d['size']) <= max_threshold)
-                if valid_splash_count > 5:
-                    return False, f"区域B中(10-50μm)麻点数量超标（{valid_splash_count}个，允许≤5个）"
+                if valid_splash_count > b["splash_count"]:
+                    return False, (f"区域B中({b['splash_min_um']:g}-{b['splash_max_um']:g}μm)麻点数量超标"
+                                   f"（{valid_splash_count}个，允许≤{b['splash_count']}个）")
         elif defect_type == 'scratch':
-            threshold = 40 / pixel_factor
+            threshold = b["scratch_um"] / pixel_factor
             if max_size >= threshold:
                 return False, f"区域B中发现超标划痕（尺寸{width:.1f}x{height:.1f}px，阈值{threshold:.1f}px）"
             total_scratch_length = sum(max(d['size']) for d in all_defects if d['type'] == 'scratch' and 0.333<= d['region_ratio'] < 0.519)
-            max_total = 67.5 / pixel_factor
+            max_total = b["scratch_total_um"] / pixel_factor
             if total_scratch_length > max_total:
                 return False, f"区域B中划痕总长度超标（{total_scratch_length:.1f}px，阈值{max_total:.1f}px）"
 
     elif 0.519 <= region_ratio < 0.815:
+        c = R["C"]
         if defect_type == 'splash':
-            max_threshold = 200 / pixel_factor
+            max_threshold = c["splash_max_um"] / pixel_factor
             if max_size > max_threshold:
                 return False, f"区域C中发现超大麻点（尺寸{width:.1f}x{height:.1f}px，最大阈值{max_threshold:.1f}px）"
         elif defect_type == 'scratch':
-            threshold = 40 / pixel_factor
+            threshold = c["scratch_um"] / pixel_factor
             if max_size >= threshold:
                 return False, f"区域C中发现超标划痕（尺寸{width:.1f}x{height:.1f}px，阈值{threshold:.1f}px）"
 
     elif 0.815 <= region_ratio <= 1:
         if defect_type == 'chipping':
-            threshold = 100 / pixel_factor
+            threshold = R["D"]["chipping_um"] / pixel_factor
             if width >= threshold or height >= threshold:
                 return False, f"区域D中发现超标崩边（尺寸{width:.1f}x{height:.1f}px，阈值{threshold:.1f}px）"
         elif defect_type in ['splash', 'scratch']:
@@ -2095,6 +2110,8 @@ class ImageProcessor:
                         log_ts("[检测流程] 警告: 模型未加载，使用随机结果进行模拟")
                         res = random.randint(0, 1)
 
+                self._save_surface_details(part_number, res, defect_details, used_circle_info, defections,
+                                           current_pic_paths, surface_qc)
                 with StepTimer("单面结果缓存/合并/发送UI", surface_timings):
                     sample_completed_position = self._commit_surface(
                         part_number, res, current_pic_paths, defections, current_result_pic_path,
@@ -2267,6 +2284,39 @@ class ImageProcessor:
                 log_ts("[样本流程] 所有样本处理完成")
                 # print_performance_stats()
         return sample_completed_position
+
+    def _save_surface_details(self, part_number, res, defect_details, circle_info, defections, pic_paths, qc):
+        """每面的检测明细（全部框：类别、置信度、尺寸、分区、判定理由）写成 JSON：<盘>/检测明细/pos{N}_surface{k}.json。
+        供良率报表、判定规则试算、模型阈值评估离线使用；写失败只打印，不影响检测。设 XXP_SAVE_DETAILS=0 关闭。"""
+        if os.environ.get("XXP_SAVE_DETAILS", "1").strip() in ("0", "false", "False", "no", "off"):
+            return
+        try:
+            import json as _json
+            d = os.path.join(getattr(self, "tray_result_dir", None) or os.path.dirname(self.result_dir), "检测明细")
+            os.makedirs(d, exist_ok=True)
+            pos = self.final_sample_position + 1
+            surf = self.scan_part_counter + 1
+            ci = None
+            if circle_info:
+                ci = {"center": [float(circle_info["center"][0]), float(circle_info["center"][1])],
+                      "radius": float(circle_info["radius"]), "source": str(circle_info.get("source", ""))}
+            rec = {
+                "version": 1, "tray_id": self.Tray_id, "pos": pos, "surface": surf, "part_number": part_number,
+                "time": time.strftime("%Y-%m-%d %H:%M:%S"), "verdict": int(res),
+                "model": getattr(self, "active_model_key", os.environ.get("XXP_MODEL_KEY", "new")),
+                "conf_threshold": float((self.model_configs.get(getattr(self, "active_model_key", ""), {}) or {}).get("conf", 0.25)),
+                "part_no": os.environ.get("XXP_RECIPE") or "",
+                "circle": ci,
+                "defects": [{k: v for k, v in dd.items() if k != "contrast_metrics"} for dd in (defect_details or [])],
+                "reasons": [str(x.get("reason", x.get("defection_type", ""))) for x in (defections or [])],
+                "pic_paths": [str(x) for x in (pic_paths or [])] if isinstance(pic_paths, (list, tuple)) else str(pic_paths),
+                "camera_qc": {k: (float(v) if isinstance(v, (int, float)) else v) for k, v in (qc or {}).items()
+                              if isinstance(v, (int, float, str, bool)) or v is None},
+            }
+            with open(os.path.join(d, f"pos{pos}_surface{surf}.json"), "w", encoding="utf-8") as f:
+                _json.dump(rec, f, ensure_ascii=False, default=str)
+        except Exception as e:  # noqa: BLE001
+            print(f"[检测明细] 保存失败（不影响检测）: {e}")
 
     @staticmethod
     def _quality_flags(qc):

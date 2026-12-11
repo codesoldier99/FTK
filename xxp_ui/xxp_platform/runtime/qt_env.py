@@ -82,6 +82,23 @@ def describe() -> str:
     return f"QT_QPA_PLATFORM_PLUGIN_PATH={p} qwindows={ok}"
 
 
+def ensure_plugin_path() -> None:
+    """程序装在中文路径下时（如 D:/福特科/…），Qt 按本地编码解析自己的位置会变成乱码，找不到 PyQt5 自带的
+    平台插件，QApplication 弹“no Qt platform plugin”后卡死或退出（2026-12-10 实测）。
+    这里只在当前设置无效时，显式指向本解释器的 PyQt5 插件目录；不改 QT_QPA_PLATFORM。"""
+    cur = os.environ.get("QT_QPA_PLATFORM_PLUGIN_PATH", "")
+    if cur and (Path(cur) / "qwindows.dll").exists():
+        return
+    try:
+        import PyQt5
+    except ImportError:
+        return
+    plugins = Path(PyQt5.__file__).resolve().parent / "Qt5" / "plugins"
+    if (plugins / "platforms").is_dir():
+        os.environ["QT_PLUGIN_PATH"] = str(plugins)
+        os.environ["QT_QPA_PLATFORM_PLUGIN_PATH"] = str(plugins / "platforms")
+
+
 def enable_high_dpi() -> None:
     """按屏幕缩放比例自动放大界面（2026-12-09）。必须在创建 QApplication 之前调用，子进程继承环境变量。
 
@@ -91,6 +108,7 @@ def enable_high_dpi() -> None:
     100% 缩放的工控屏缩放系数为 1，界面与原来完全相同。
     想关掉：启动前设 QT_ENABLE_HIGHDPI_SCALING=0；手动指定倍数：QT_SCALE_FACTOR=1.5。
     """
+    ensure_plugin_path()
     os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
     os.environ.setdefault("QT_SCALE_FACTOR_ROUNDING_POLICY", "PassThrough")
     os.environ.pop("QT_DEVICE_PIXEL_RATIO", None)            # 已废弃的旧变量，会与上面冲突

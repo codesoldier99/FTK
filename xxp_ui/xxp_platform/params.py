@@ -119,7 +119,9 @@ REGISTRY: List[Param] = [
           "144 孔的上 / 下表面对焦 Z 坐标（CSV：孔号, 上表面, 下表面）。", pattern="*.csv"),
     Param("XXP_HOMOGRAPHY_CONFIG", "paths", "三相机配准矩阵文件", "file", "",
           "焦后 / 焦前到焦面的单应矩阵（image_registration_CUDA1.py 标定生成）。"
-          "留空 = Algorithm/Regis_Fusion/homography_config.json。相机动过后必须重新标定。", pattern="*.json"),
+          "留空 = Algorithm/Regis_Fusion/homography_config.json。相机动过后必须重新标定（工具箱 → 配准标定向导）。", pattern="*.json"),
+    Param("XXP_BACKUP_DIR", "paths", "数据库备份目录", "dir", "",
+          "工具箱“数据库备份”保存 xxp_db_时间.zip 的位置。留空 = 学习版 userdata/backups，工厂机 程序目录/backups。"),
     Param("XXP_CRASH_LOG_DIR", "paths", "崩溃日志目录", "dir", "",
           "界面 / Debug 进程未捕获异常的记录位置。留空 = 当前目录下 logs/。"),
 
@@ -153,6 +155,8 @@ REGISTRY: List[Param] = [
           "元件外圆找不到时无法分区判定，默认判 NG。"),
     Param("XXP_FOV_CUT_NG", "judge", "焦面视场切边判 NG", "bool", False,
           "焦面相机视场切到元件时判 NG（默认只标记，不判）。"),
+    Param("XXP_SAVE_DETAILS", "judge", "保存检测明细 JSON", "bool", True,
+          "每面的全部检测框（类别、置信度、尺寸、分区、理由）写到 <盘>/检测明细/，供良率报表、判定规则试算、模型阈值评估使用。"),
     Param("XXP_REVIEW_BORDERLINE", "judge", "临界框进待复核", "bool", True,
           "只因临界（低置信度 / 尺寸接近阈值）框判 NG 的片标“待复核”。"),
     Param("XXP_REVIEW_CONF", "judge", "临界框置信度上限", "float", 0.35, lo=0.0, hi=1.0,
