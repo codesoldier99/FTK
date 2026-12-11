@@ -70,11 +70,33 @@ def check_gpu() -> List[Item]:
         return [Item(WARN, "显卡", f"检查失败：{e}")]
 
 
-def check_model() -> List[Item]:
-    key = os.environ.get("XXP_MODEL_KEY", "new")
-    p = os.environ.get("XXP_MODEL_PATH", "").strip()
+def effective_env(environ=None) -> dict:
+    """检测程序启动时实际看到的环境：参数文件 + 当前料号配方；学习版 / 孪生没有 TensorRT 时
+    和 main_twin.py 一样改用 best.pt。工具单独打开时环境变量里没有这些，直接读会误报。"""
+    env = dict(os.environ if environ is None else environ)
+    try:
+        from xxp_platform import params as P
+        P.apply_to_environ(environ=env)
+    except Exception:  # noqa: BLE001
+        pass
+    if (env.get("XXP_EDITION") == "home" or env.get("XXP_TWIN_SCENE")) and not env.get("XXP_MODEL_PATH"):
+        import importlib.util
+        try:
+            trt = importlib.util.find_spec("tensorrt") is not None
+        except Exception:  # noqa: BLE001
+            trt = False
+        if not trt:
+            env.setdefault("XXP_MODEL_KEY", "old")
+            env["XXP_MODEL_PATH"] = str(ROOT / "deploy" / "weights" / "best.pt")
+    return env
+
+
+def check_model(environ=None) -> List[Item]:
+    env = effective_env(environ)
+    key = env.get("XXP_MODEL_KEY", "new")
+    p = env.get("XXP_MODEL_PATH", "").strip()
     if not p:
-        p = os.environ.get("XXP_MODEL_PATH_NEW" if key == "new" else "XXP_MODEL_PATH_OLD", "") or str(
+        p = env.get("XXP_MODEL_PATH_NEW" if key == "new" else "XXP_MODEL_PATH_OLD", "") or str(
             ROOT / "deploy" / "weights" / ("best.engine" if key == "new" else "ld_best.pt"))
     path = Path(p) if Path(p).is_absolute() else ROOT / p
     if not path.exists():

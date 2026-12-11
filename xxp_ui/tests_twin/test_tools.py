@@ -2,6 +2,8 @@
 """工具箱新工具（2026-12-10）的算法部分：不开窗口，只测计算。"""
 from __future__ import annotations
 
+import os
+
 import json
 import random
 import zipfile
@@ -242,3 +244,15 @@ def test_log_pack_excludes_passwords(tmp_path, monkeypatch):
     monkeypatch.setenv("XXP_DB_PASSWORD", "secret123")
     from window.tool_log_pack import env_report
     assert "secret123" not in env_report()
+
+
+def test_health_model_home_edition_falls_back_to_pt():
+    """学习版没有 TensorRT：健康检查要和 main_twin 一样认 best.pt，不能误报“模型不存在”。"""
+    import importlib.util
+    from window import tool_health as TH
+    if importlib.util.find_spec("tensorrt") is not None or not (TH.ROOT / "deploy/weights/best.pt").exists():
+        import pytest; pytest.skip("本机有 TensorRT 或没有 best.pt")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("XXP_MODEL")}
+    env["XXP_EDITION"] = "home"
+    it = TH.check_model(env)[0]
+    assert it.level == TH.OK and "best.pt" in it.detail, it
