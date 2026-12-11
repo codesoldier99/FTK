@@ -37,6 +37,12 @@ SCENE = _pick_scene()
 # E 盘接上时 SCENE 会选到它，自检判“不通过”是对的。没有 6 月盘时退回 SCENE。
 _CENTERED = Path(r"D:/FTK/源数据/整盘三焦面原图/6月盘_原名6月份-后面两列之内ok")
 CENTERED_SCENE = _CENTERED if (_CENTERED / "pos1_surface1_焦面.jpg").exists() else SCENE
+
+# 场景图要配“拍摄当时”的配准矩阵。仓库里的 homography_config.json 已按 12-04 第 8 轮重新精修（2026-12-11），
+# 6 月盘是在那之前拍的，用 9-21 标定的旧矩阵（固定在 tests_twin/data/）。第 8/9 轮场景用仓库里的当前矩阵。
+JUNE_H = ROOT / "tests_twin" / "data" / "homography_20260921_june_scene.json"
+if SCENE == _CENTERED and not os.environ.get("XXP_HOMOGRAPHY_CONFIG"):
+    os.environ["XXP_HOMOGRAPHY_CONFIG"] = str(JUNE_H)
 WEIGHTS = ROOT / "deploy" / "weights" / "best.pt"
 
 
