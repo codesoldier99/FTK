@@ -201,6 +201,28 @@ def stage_scene(stage: Path, scene: Path):
     log(f"  整盘图片 {n} 张")
 
 
+V31_DEFAULT = Path(r"D:/FTK/光学表面瑕疵检测_runs/yolo11m_defect_v31_tile/weights/best.pt")
+
+
+def stage_review(stage: Path, weights: str = ""):
+    """OK 片复核：带上 v31 预筛模型，并给示例整盘预先算好模型框和算法辅助（学生打开就有框）。"""
+    w = Path(weights) if weights else V31_DEFAULT
+    if not w.is_file():
+        log(f"  [警告] 没有 v31 模型 {w}：复核工具改用 deploy/weights/best.pt 预筛")
+        w = APP_SRC / "deploy" / "weights" / "best.pt"
+    else:
+        d = stage / "app" / "weights" / "v31_best.pt"
+        d.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(w, d)
+        log(f"  v31 预筛模型 {w.stat().st_size / 2**20:.0f} MB")
+    sys.path.insert(0, str(APP_SRC / "tools"))
+    import ok_review_precompute as PC
+    r = PC.precompute(stage / "data" / "示例整盘", stage / "data" / "示例整盘_复核缓存", weights=str(w),
+                      log=lambda m: log("  " + m))
+    if r["images"] == 0:
+        raise SystemExit("示例整盘没有焦面图，预筛失败")
+
+
 def stage_manual(stage: Path):
     """docs/使用说明书/*.md → 单文件 HTML + PDF（installer/make_manual.py）。"""
     sys.path.insert(0, str(HERE))
@@ -269,6 +291,7 @@ def main():
     ap.add_argument("--mysql", default="")
     ap.add_argument("--iscc", default="")
     ap.add_argument("--version", default="")
+    ap.add_argument("--review-weights", default="", help="OK 片复核预筛用的 v31 模型（默认 D:/FTK/光学表面瑕疵检测_runs/...）")
     ap.add_argument("--stage-only", action="store_true", help="只准备文件，不编译安装包（测试用）")
     a = ap.parse_args()
 
@@ -291,6 +314,8 @@ def main():
     stage_mysql(stage, find_mysql(a.mysql))
     log(f"[4/6] 整盘图片 {scene}")
     stage_scene(stage, scene)
+    log("[4b] OK 片复核：v31 模型 + 示例整盘预筛")
+    stage_review(stage, a.review_weights)
     log("[5/6] 说明书")
     stage_manual(stage)
     (stage / "userdata").mkdir(exist_ok=True)

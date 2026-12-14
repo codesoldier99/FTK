@@ -49,6 +49,7 @@ def home_environ() -> dict:
         "XXP_DB_PORT": env.get("XXP_DB_PORT") or "13306",      # 不占用电脑上可能已有的 MySQL 3306
         "XXP_TWIN_SCENE": str(scene),
         "XXP_ADDON_DIR": str(USERDATA / "addons"),
+        "XXP_USERDATA": str(USERDATA),
         "XXP_TWIN_TIME_SCALE": env.get("XXP_TWIN_TIME_SCALE") or "0.3",
         "XXP_TWIN_MONITOR": "1" if "--monitor" in sys.argv else "0",
         "XXP_TWIN_LOG_DIR": str(LOGS / "仿真日志" / time.strftime("%Y%m%d_%H%M%S")),

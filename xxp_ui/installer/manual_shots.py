@@ -286,6 +286,7 @@ def review_page():
     pump(0.8)
     sd = scene_dir()
     if sd:
+        page._no_prompt = True
         page.load_folder(str(sd))
         pump(2.0)
     shot(w, "12_OK片复核_判图", [(1, page.modeBox), (2, page.table), (3, getattr(page, "view", None)),

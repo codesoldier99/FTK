@@ -124,16 +124,22 @@ def sibling_planes(img_path) -> Dict[str, Path]:
 
 
 def find_weights(extra: Optional[str] = None) -> Path:
-    cands = [extra, os.environ.get("AOI_DET_WEIGHTS"), os.environ.get("XXP_MODEL_PATH")]
-    # 先找 v31 训练输出目录；便携包里放 weights/v31_best.pt（不要用 xxp_ui/weights/best.pt，那是 SIL 的另一个模型）
+    """预筛模型：手动指定 > AOI_DET_WEIGHTS > v31（训练输出目录 / 安装包里的 weights/v31_best.pt）
+    > 检测程序当前模型 XXP_MODEL_PATH > deploy/weights/best.pt。
+    后两者和 v31 类别顺序相同（0 splash / 1 chipping / 2 scratch），找不到 v31 时也能出框。"""
+    cands = [extra, os.environ.get("AOI_DET_WEIGHTS")]
     ups = [XXP_ROOT, XXP_ROOT.parent] + list(XXP_ROOT.parents)[1:4] + [Path(r"D:\FTK"), Path(r"E:\FTK")]
+    cands.append(str(XXP_ROOT / "weights" / "v31_best.pt"))
     for up in ups:
         cands.append(str(up / "光学表面瑕疵检测_runs" / "yolo11m_defect_v31_tile" / "weights" / "best.pt"))
-    cands.append(str(XXP_ROOT / "weights" / "v31_best.pt"))
+    mp = (os.environ.get("XXP_MODEL_PATH") or "").strip()
+    if mp:
+        cands.append(mp if Path(mp).is_absolute() else str(XXP_ROOT / mp))
+    cands.append(str(XXP_ROOT / "deploy" / "weights" / "best.pt"))
     for c in cands:
         if c and Path(c).is_file() and Path(c).suffix == ".pt":
             return Path(c)
-    raise FileNotFoundError("找不到 v31 权重 best.pt（可在页面上手动选择，或设置环境变量 AOI_DET_WEIGHTS）")
+    raise FileNotFoundError("找不到预筛模型（v31 best.pt 或 deploy/weights/best.pt）；可在页面上手动选择，或设置环境变量 AOI_DET_WEIGHTS")
 
 
 def in_spot_check(rel: str, pct: int = SPOT_CHECK_PCT) -> bool:

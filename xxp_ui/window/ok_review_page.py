@@ -402,6 +402,34 @@ class FocusBars(QWidget):
         p.end()
 
 
+def home_userdata() -> Optional[Path]:
+    """学习版的用户数据目录（home_launch 设置 XXP_USERDATA；旧版本只有 XXP_ADDON_DIR = userdata/addons）。"""
+    if os.environ.get("XXP_EDITION") != "home":
+        return None
+    if os.environ.get("XXP_USERDATA"):
+        return Path(os.environ["XXP_USERDATA"])
+    if os.environ.get("XXP_ADDON_DIR"):
+        return Path(os.environ["XXP_ADDON_DIR"]).parent
+    return None
+
+
+def seed_home_cache(work: Path) -> None:
+    """安装包自带示例整盘的预筛 / 算法结果（data/示例整盘_复核缓存）：第一次用时拷到用户数据目录，打开就有框。"""
+    src = Path(__file__).resolve().parents[2] / "data" / "示例整盘_复核缓存"
+    if not src.is_dir():
+        return
+    import shutil
+    for sub in ("prescreen_v31_c010", "algo_cache"):
+        s, d = src / sub, work / sub
+        if not s.is_dir():
+            continue
+        for f in s.rglob("*.json"):
+            t = d / f.relative_to(s)
+            if not t.exists():
+                t.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(f, t)
+
+
 # ====================================================================== 后台线程
 class PrescreenThread(QThread):
     progress = pyqtSignal(int, int, str)
@@ -538,6 +566,7 @@ class OkReviewPage(QWidget):
         r1.addWidget(self.planeOnly)
         self.rootLabel = self._label("未选择图像", "muted"); r1.addWidget(self.rootLabel, 1)
         r1.addWidget(self._btn("导出 CSV", self.export_csv))
+        r1.addWidget(self._btn("打开记录文件夹", self.open_review_dir))
         if self.on_back:
             r1.addWidget(self._btn("返回", self.on_back))
         root.addLayout(r1)
@@ -764,6 +793,11 @@ class OkReviewPage(QWidget):
         if (base / "prescreen_v31_c010").is_dir():  # 便携包：预筛结果与程序放在一起
             return (base / "prescreen_v31_c010", base / "reviews", base.parent / "光学表面瑕疵检测数据集_ok",
                     base / "algo_cache")
+        ud = home_userdata()
+        if ud is not None:                          # 学习版：记录放用户数据目录（升级、重装都不会丢）
+            w = ud / "OK片复核"
+            seed_home_cache(w)
+            return (w / "prescreen_v31_c010", w / "reviews", base.parent / "data", w / "algo_cache")
         ftk = self._ftk_dir()
         return (ftk / "OK片复核" / "prescreen_v31_c010", ftk / "OK片复核" / "reviews",
                 ftk / "光学表面瑕疵检测数据集_ok", ftk / "OK片复核" / "algo_cache")
@@ -786,6 +820,13 @@ class OkReviewPage(QWidget):
                 self._load_task(Path(last_task), quiet=True)
             except Exception:
                 pass
+
+    def open_review_dir(self):
+        """复核完把这里的 review_<复核人>.json 交给老师。"""
+        from PyQt5.QtCore import QUrl
+        from PyQt5.QtGui import QDesktopServices
+        self.review_dir.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.review_dir)))
 
     def _update_path_info(self):
         self.pathInfo.setText(f"预筛：{self.pre_dir}　｜　复核记录：{self.review_dir}　｜　算法缓存：{self.algo_dir}"
@@ -918,6 +959,22 @@ class OkReviewPage(QWidget):
         self.items = [{"rel": E.rel_of(self.root, p), "role": "", "overlap": False, "owner": ""} for p in imgs]
         self.rootLabel.setText(f"文件夹：{self.root}　共 {len(self.items)} 张")
         self._after_load()
+        self._offer_prescreen()
+
+    def _offer_prescreen(self):
+        """打开的图一张预筛结果都没有时，提示先跑模型预筛（否则看图时没有模型框）。"""
+        if not self.items or getattr(self, "_no_prompt", False):
+            return
+        if any(E.cache_path(self.pre_dir, self._key(it["rel"])).exists() for it in self.items[:50]):
+            return
+        n = len(self.items)
+        r = QMessageBox.question(
+            self, "还没有模型预筛结果",
+            f"这个文件夹的 {n} 张图还没有跑过模型预筛，看图时不会显示模型框。\n\n"
+            f"现在预筛吗？有 NVIDIA 显卡每张约 1 秒，只用 CPU 每张约 5–10 秒；可随时点“停止”，已完成的会保存。",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+        if r == QMessageBox.Yes:
+            self.run_prescreen()
 
     def _after_load(self):
         self._pre_cache = {}
@@ -1661,7 +1718,8 @@ def main():
     if args.mode == "arbitrate":
         page.modeBox.setCurrentIndex(1)
     if args.folder and Path(args.folder).is_dir():
-        page.load_folder(args.folder)
+        from PyQt5.QtCore import QTimer
+        QTimer.singleShot(300, lambda: page.load_folder(args.folder))   # 窗口先显示，再弹“要不要预筛”
     sys.exit(app.exec_())
 
 

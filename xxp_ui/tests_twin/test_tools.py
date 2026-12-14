@@ -256,3 +256,24 @@ def test_health_model_home_edition_falls_back_to_pt():
     env["XXP_EDITION"] = "home"
     it = TH.check_model(env)[0]
     assert it.level == TH.OK and "best.pt" in it.detail, it
+
+
+def test_ok_review_home_dirs_and_seed(tmp_path, monkeypatch):
+    """学习版：复核记录放用户数据目录；安装包自带的预筛结果第一次使用时拷过去（打开就有框）。"""
+    from window import ok_review_page as P
+    monkeypatch.setenv("XXP_EDITION", "home")
+    monkeypatch.setenv("XXP_USERDATA", str(tmp_path / "ud"))
+    assert P.home_userdata() == tmp_path / "ud"
+    monkeypatch.setenv("XXP_EDITION", "factory")
+    assert P.home_userdata() is None
+
+
+def test_ok_review_weights_fallback(tmp_path, monkeypatch):
+    """找不到 v31 时退回检测模型（类别顺序相同），不再“没有框”。"""
+    from window import ok_review_engine as E
+    monkeypatch.delenv("AOI_DET_WEIGHTS", raising=False)
+    fake = tmp_path / "m.pt"; fake.write_bytes(b"x")
+    monkeypatch.setenv("XXP_MODEL_PATH", str(fake))
+    w = E.find_weights()
+    assert w.suffix == ".pt" and w.is_file()
+    assert E.find_weights(str(fake)) == fake
